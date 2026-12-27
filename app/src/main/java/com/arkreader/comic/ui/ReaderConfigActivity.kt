@@ -124,7 +124,7 @@ class ReaderConfigActivity : AppCompatActivity() {
         addSwitchRow("白边保护（单边最大裁剪 10%）", currentConfig.trimProtect) {
             updateAndSave(currentConfig.copy(trimProtect = it))
         }
-        addSwitchRow("跳过空白页标记检测", currentConfig.skipBlankPages) {
+        addSwitchRow("跳过空白页（保留原始页码）", currentConfig.skipBlankPages) {
             updateAndSave(currentConfig.copy(skipBlankPages = it))
         }
 

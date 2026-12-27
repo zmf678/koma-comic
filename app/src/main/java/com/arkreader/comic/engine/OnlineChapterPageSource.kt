@@ -46,12 +46,13 @@ class OnlineChapterPageSource(chapter: Chapter) : ComicPageSource {
     override fun loadPageBitmap(index: Int, reqWidth: Int, reqHeight: Int): Bitmap? {
         if (index !in images.indices) return null
         val file = getPageFile(index) ?: return null
-        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.absolutePath, boundsOpts)
-        if (boundsOpts.outWidth > 0 && boundsOpts.outHeight > 0) {
-            sizeCache[index] = boundsOpts.outWidth to boundsOpts.outHeight
+        val size = sizeCache[index] ?: BitmapFactory.Options().let { bounds ->
+            bounds.inJustDecodeBounds = true
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            (bounds.outWidth to bounds.outHeight).also { sizeCache[index] = it }
         }
-        val sample = computeInSampleSize(boundsOpts.outWidth, boundsOpts.outHeight, reqWidth, reqHeight)
+        val sample = ImageProcessor.calculateInSampleSize(size.first, size.second, reqWidth, reqHeight)
         val decOpts = BitmapFactory.Options().apply { inSampleSize = sample }
         return BitmapFactory.decodeFile(file.absolutePath, decOpts)
     }
@@ -72,16 +73,4 @@ class OnlineChapterPageSource(chapter: Chapter) : ComicPageSource {
 
     override fun close() = Unit
 
-    private fun computeInSampleSize(w: Int, h: Int, reqW: Int, reqH: Int): Int {
-        if (reqW <= 0 || reqH <= 0 || w <= 0 || h <= 0) return 1
-        var inSampleSize = 1
-        if (h > reqH || w > reqW) {
-            val halfH = h / 2
-            val halfW = w / 2
-            while (halfH / inSampleSize >= reqH && halfW / inSampleSize >= reqW) {
-                inSampleSize *= 2
-            }
-        }
-        return inSampleSize
-    }
 }

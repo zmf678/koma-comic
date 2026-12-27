@@ -281,7 +281,7 @@ class ComicDetailActivity : AppCompatActivity() {
                 binding.ivCover.setImageBitmap(cached)
                 applyCoverAtmosphere(cached)
             } ?: lifecycleScope.launch {
-                val bmp = withContext(Dispatchers.IO) { app.coverCache.getCover(loaded.coverCacheKey) }
+                val bmp = withContext(Dispatchers.IO) { app.coverCache.libraryCover(this@ComicDetailActivity, app.db, loaded, allowLarge = true) }
                 if (bmp != null) {
                     binding.ivCover.finishCover(bmp)
                     applyCoverAtmosphere(bmp)

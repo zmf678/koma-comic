@@ -1238,6 +1238,15 @@
                             android:layout_height="wrap_content" />
                     </LinearLayout>
 
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/swSkipBlankPages"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:paddingVertical="3dp"
+                        android:text="@string/reader_skip_blank"
+                        android:textColor="#FFE5E8F0"
+                        android:textSize="13.5sp" />
+
                     <View
                         android:layout_width="match_parent"
                         android:layout_height="1dp"

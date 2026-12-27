@@ -38,15 +38,15 @@ object ImageProcessor {
     }
 
     fun calculateInSampleSize(rawW: Int, rawH: Int, reqW: Int, reqH: Int): Int {
-        var inSampleSize = 1
-        if (rawH > reqH || rawW > reqW) {
-            val halfH = rawH / 2
-            val halfW = rawW / 2
-            while ((halfH / inSampleSize) >= reqH && (halfW / inSampleSize) >= reqW) {
-                inSampleSize *= 2
-            }
-        }
-        return max(1, inSampleSize)
+        if (rawW < 1 || rawH < 1) return 1
+        var sample = 1
+        // Tall strips must not decode at full height just because one dimension fits.
+        val budget = (Runtime.getRuntime().maxMemory() / 64).coerceIn(2_000_000L, 10_000_000L)
+        while (sample < 65536 && (
+            (reqW > 0 && reqH > 0 && rawW / sample / 2 >= reqW && rawH / sample / 2 >= reqH) ||
+            (rawW / sample).toLong() * (rawH / sample) > budget ||
+            max(rawW, rawH) / sample > 16384)) sample *= 2
+        return sample
     }
 
     /**
@@ -156,12 +156,13 @@ object ImageProcessor {
         val w = src.width
         val h = src.height
         if (w <= 0 || h <= 0) return true
-        val stepX = max(1, w / 24)
-        val stepY = max(1, h / 24)
+        val stepX = max(1, w / 128)
+        val stepY = max(1, h / 160)
         val first = src.getPixel(w / 2, h / 2)
         val r0 = Color.red(first)
         val g0 = Color.green(first)
         val b0 = Color.blue(first)
+        if (minOf(r0, g0, b0) < 243 && maxOf(r0, g0, b0) > 12) return false
         var y = 0
         while (y < h) {
             var x = 0
@@ -188,20 +189,21 @@ object ImageProcessor {
     }
 
     fun mergeSideBySide(left: Bitmap, right: Bitmap, bgColor: Int, gapPx: Int = 0): Bitmap {
-        val targetH = max(left.height, right.height)
-        val leftScaledW = (left.width * (targetH.toFloat() / left.height)).toInt().coerceAtLeast(1)
-        val rightScaledW = (right.width * (targetH.toFloat() / right.height)).toInt().coerceAtLeast(1)
-        val safeGap = gapPx.coerceAtLeast(0)
-        val totalW = leftScaledW + safeGap + rightScaledW
+        val leftRatio = left.width.toDouble() / left.height
+        val rightRatio = right.width.toDouble() / right.height
+        val ratio = leftRatio + rightRatio
+        val safeGap = gapPx.coerceIn(0, 128)
+        val pixels = (Runtime.getRuntime().maxMemory() / 48).coerceIn(2_500_000L, 12_000_000L)
+        val targetH = minOf(max(left.height, right.height), kotlin.math.sqrt(pixels / ratio).toInt(),
+            ((8192 - safeGap) / ratio).toInt(), 8192).coerceAtLeast(1)
+        val leftW = (leftRatio * targetH).toInt().coerceAtLeast(1)
+        val totalW = leftW + safeGap + (rightRatio * targetH).toInt().coerceAtLeast(1)
         val out = Bitmap.createBitmap(totalW, targetH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
+        val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
         canvas.drawColor(bgColor)
-        val lBmp = if (left.height != targetH) Bitmap.createScaledBitmap(left, leftScaledW, targetH, true) else left
-        val rBmp = if (right.height != targetH) Bitmap.createScaledBitmap(right, rightScaledW, targetH, true) else right
-        canvas.drawBitmap(lBmp, 0f, 0f, null)
-        canvas.drawBitmap(rBmp, (leftScaledW + safeGap).toFloat(), 0f, null)
-        if (lBmp !== left) lBmp.recycle()
-        if (rBmp !== right) rBmp.recycle()
+        canvas.drawBitmap(left, null, android.graphics.Rect(0, 0, leftW, targetH), paint)
+        canvas.drawBitmap(right, null, android.graphics.Rect(leftW + safeGap, 0, totalW, targetH), paint)
         return out
     }
 }

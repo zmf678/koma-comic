@@ -2,6 +2,10 @@ package com.arkreader.comic.engine
 
 import android.content.Context
 import android.graphics.Bitmap
+import com.arkreader.comic.data.Comic
+import com.arkreader.comic.data.ComicFormat
+import com.arkreader.comic.data.DatabaseHelper
+import com.arkreader.comic.data.WarehouseType
 import android.graphics.BitmapFactory
 import android.util.LruCache
 import android.webkit.CookieManager
@@ -10,13 +14,15 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
-import java.util.concurrent.ConcurrentHashMap
 
 class CoverCache(context: Context) {
     private val coverDir = File(context.cacheDir, "covers").apply { mkdirs() }
     private val tempDir = File(context.cacheDir, "archives").apply { mkdirs() }
     private val pageCacheDir = File(context.cacheDir, "online_pages").apply { mkdirs() }
-    private val inFlightKeys = ConcurrentHashMap<String, Any>()
+    private val davPages = File(context.cacheDir, "dav_pages").apply { mkdirs() }
+    private val pageLocks = Array(32) { Any() }
+    private val coverSlots = java.util.concurrent.Semaphore(3)
+    private val writes = java.util.concurrent.atomic.AtomicInteger()
 
     private val memCache: LruCache<String, Bitmap>
 
@@ -75,7 +81,7 @@ class CoverCache(context: Context) {
         val key = makeKey("url:$url")
         getCover(key)?.let { return key to it }
 
-        val lock = inFlightKeys.getOrPut(key) { Any() }
+        val lock = pageLocks[key.hashCode() and 31]
         synchronized(lock) {
             getCover(key)?.let { return key to it }
             val bytes = fetchHttpBytes(url, headers) ?: return key to null
@@ -96,8 +102,11 @@ class CoverCache(context: Context) {
         loadBytes: (() -> ByteArray?)? = null
     ): File? {
         val file = File(pageCacheDir, "$key.img")
-        if (file.exists() && file.length() > 0) return file
-        val lock = inFlightKeys.getOrPut("p:$key") { Any() }
+        if (file.length() > 0) {
+            file.setLastModified(System.currentTimeMillis())
+            return file
+        }
+        val lock = pageLocks[key.hashCode() and 31]
         synchronized(lock) {
             if (file.exists() && file.length() > 0) return file
             val bytes = if (loadBytes != null) loadBytes() else fetchHttpBytes(url, headers)
@@ -107,7 +116,9 @@ class CoverCache(context: Context) {
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
             val tmp = File(pageCacheDir, "$key.tmp")
             FileOutputStream(tmp).use { it.write(bytes) }
-            return if (tmp.renameTo(file)) file else null
+            if (!tmp.renameTo(file)) return null
+            if (writes.incrementAndGet() % 16 == 1) trimPageCache()
+            return file
         }
     }
 
@@ -155,9 +166,59 @@ class CoverCache(context: Context) {
         return inSampleSize
     }
 
+    fun libraryCover(context: Context, db: DatabaseHelper, comic: Comic, allowLarge: Boolean = false): Bitmap? {
+        val key = comic.coverCacheKey
+        getCover(key)?.let { return it }
+        if (comic.format == ComicFormat.ONLINE || comic.unavailable || (!allowLarge && key.startsWith("large_"))) return null
+        val warehouse = db.getWarehouse(comic.warehouseId)?.takeIf { it.type == WarehouseType.WEBDAV } ?: return null
+        val chapter = db.getChapters(comic.id).firstOrNull() ?: return null
+        coverSlots.acquire()
+        try {
+            getCover(key)?.let { return it }
+            return runCatching {
+                PageSourceFactory.open(context, chapter, warehouse, this, 1f).use { pages ->
+                    pages.loadPageBitmap(0, 340, 480)?.also { putCover(key, it) }
+                }
+            }.getOrNull()
+        } finally { coverSlots.release() }
+    }
+
+    fun davImage(client: WebDavClient, user: String, entry: WebDavEntry, session: String): File {
+        val version = entry.version.ifBlank { session }
+        val key = makeKey("dav-page|$user|${entry.href}|$version|${entry.contentLength}")
+        val target = File(davPages, key)
+        synchronized(pageLocks[key.hashCode() and 31]) {
+            if (target.length() > 0L) {
+                target.setLastModified(System.currentTimeMillis())
+                return target
+            }
+            client.downloadToFile(entry.href, target)
+            if (ImageProcessor.decodeImageBounds { target.inputStream() } == null) {
+                target.delete()
+                error("WebDAV 返回的图片无法解码")
+            }
+            if (writes.incrementAndGet() % 16 == 1) trimPageCache()
+            return target
+        }
+    }
+
+    // Only evict replaceable image pages. Source files, imported archives and covers are separate.
+    @Synchronized private fun trimPageCache() {
+        val files = listOf(davPages, pageCacheDir).flatMap { it.listFiles().orEmpty().toList() }
+            .filter { it.isFile && it.extension !in listOf("part", "tmp") }
+        var bytes = files.sumOf { it.length() }
+        if (bytes <= 512L * 1024 * 1024) return
+        val cutoff = System.currentTimeMillis() - 60_000L
+        for (file in files.sortedBy { it.lastModified() }) {
+            if (bytes <= 448L * 1024 * 1024 || file.lastModified() >= cutoff) break
+            val size = file.length()
+            if (file.delete()) bytes -= size
+        }
+    }
+
     fun getTotalCacheBytes(): Long {
         fun dirSize(d: File): Long = d.listFiles()?.sumOf { if (it.isDirectory) dirSize(it) else it.length() } ?: 0L
-        return dirSize(coverDir) + dirSize(tempDir) + dirSize(pageCacheDir)
+        return dirSize(coverDir) + dirSize(tempDir) + dirSize(pageCacheDir) + dirSize(davPages)
     }
 
     fun clearCovers() {
@@ -168,5 +229,6 @@ class CoverCache(context: Context) {
     fun clearArchives() {
         tempDir.listFiles()?.forEach { it.delete() }
         pageCacheDir.listFiles()?.forEach { it.delete() }
+        davPages.listFiles()?.forEach { it.delete() }
     }
 }

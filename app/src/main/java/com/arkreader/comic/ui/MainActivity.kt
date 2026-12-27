@@ -1521,7 +1521,8 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun loadLocalCoverAsync(cacheKey: String, imageView: ImageView, onReady: ((Bitmap?) -> Unit)? = null) {
+    private fun loadLocalCoverAsync(comic: Comic, imageView: ImageView, onReady: ((Bitmap?) -> Unit)? = null) {
+        val cacheKey = comic.coverCacheKey
         coverJobs.remove(imageView)?.cancel()
         val tagVal = "local:$cacheKey"
         imageView.tag = tagVal
@@ -1541,7 +1542,7 @@ class MainActivity : AppCompatActivity() {
         imageView.showCoverLoading(true)
         coverJobs[imageView] = lifecycleScope.launch {
             val bmp: Bitmap? = withContext(Dispatchers.IO) {
-                app.coverCache.getCover(cacheKey)
+                app.coverCache.libraryCover(this@MainActivity, app.db, comic)
             }
             if (imageView.tag == tagVal) imageView.finishCover(bmp, onReady)
         }
@@ -1596,7 +1597,7 @@ class MainActivity : AppCompatActivity() {
 private class ComicAdapter(
     private val onClick: (DisplayComicItem) -> Unit,
     private val onLongClick: (DisplayComicItem) -> Unit,
-    private val loadLocalCover: (String, ImageView, ((Bitmap?) -> Unit)?) -> Unit,
+    private val loadLocalCover: (Comic, ImageView, ((Bitmap?) -> Unit)?) -> Unit,
     private val loadOnlineCover: (String, Map<String, String>, ImageView, ((Bitmap?) -> Unit)?) -> Unit,
     private val cancelCover: (ImageView) -> Unit
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
@@ -1800,7 +1801,7 @@ private class ComicAdapter(
                     } else {
                         b.tvBadge.visibility = View.GONE
                     }
-                    loadLocalCover(item.coverCacheKey, b.ivCover, onCoverReady)
+                    loadLocalCover(item, b.ivCover, onCoverReady)
                 }
                 is DisplayComicItem.Online -> {
                     val remote = wrapped.remote
@@ -1832,7 +1833,7 @@ private class ComicAdapter(
                     b.tvTitle.text = if (item.unavailable) "暂不可用 · ${item.title}" else item.title
                     val readInfo = if (item.lastReadAt > 0L) "最近: ${dateFormat.format(Date(item.lastReadAt))}" else "未读"
                     b.tvSub.text = "${item.format.name} · ${item.totalChapters} 章节 · $readInfo"
-                    loadLocalCover(item.coverCacheKey, b.ivCover, null)
+                    loadLocalCover(item, b.ivCover, null)
                 }
                 is DisplayComicItem.Online -> {
                     val remote = wrapped.remote

@@ -173,6 +173,7 @@ namespace KomaComic.Windows
             }
             for (int i = first; i <= end; i++) EnsureScrollImage(i);
             if (start < first) EnsureScrollImage(start);
+            UpdateCommentButton();
             QueueVisibleTranslation();
         }
 

@@ -188,16 +188,17 @@ class LocalScanner(
         runCatching {
             val localZip = LocalArchive.open(context, file.uri, coverCache, refresh = true)
             ZipFile(localZip).use { zip ->
-                val imageEntries = mutableListOf<String>()
+                val sortedImages = mutableListOf<String>()
                 val enum = zip.entries()
                 while (enum.hasMoreElements()) {
                     val e = enum.nextElement()
                     if (!e.isDirectory && NaturalSort.isImageName(e.name.substringAfterLast('/'))) {
-                        imageEntries.add(e.name)
+                        sortedImages.add(e.name)
                     }
                 }
-                if (imageEntries.isEmpty()) return null
-                imageEntries.sortWith { a, b -> NaturalSort.compare(a, b) }
+                if (sortedImages.isEmpty()) return null
+                sortedImages.sortWith { a, b -> NaturalSort.compare(a, b) }
+                val imageEntries = EpubSpine.images(zip, sortedImages)
 
                 val coverKey = coverCache.makeKey("$uriStr|${zip.getEntry(imageEntries.first())?.crc}")
                 if (!coverCache.hasCover(coverKey)) {
@@ -213,7 +214,7 @@ class LocalScanner(
                 val grouped = imageEntries.groupBy { path ->
                     if ('/' in path) path.substringBefore('/') else ""
                 }
-                val chapters = if (grouped.size > 1 && "" !in grouped) {
+                val chapters = if (fmt != ComicFormat.EPUB && grouped.size > 1 && "" !in grouped) {
                     grouped.keys.sortedWith { a, b -> NaturalSort.compare(a, b) }.map { prefix ->
                         DatabaseHelper.ScannedChapter(
                             title = prefix,
@@ -297,66 +298,63 @@ class LocalScanner(
             .sortedWith { a, b -> NaturalSort.compare(a.name, b.name) }
 
         val results = mutableListOf<DatabaseHelper.ScannedComic>()
+        val visited = hashSetOf(warehouse.uriOrUrl.trimEnd('/'))
+        val scanId = System.currentTimeMillis().toString()
+        fun cover(uri: String, file: WebDavEntry?): String {
+            val version = file?.version?.takeIf { it.isNotBlank() } ?: scanId
+            val tag = if (file != null && !NaturalSort.isImageName(file.name) &&
+                file.contentLength !in 1L..(8L * 1024 * 1024)) "large_" else ""
+            return tag + coverCache.makeKey("dav|${warehouse.webdavUser}|$uri|$version|${file?.href}")
+        }
+        fun document(entry: WebDavEntry): ComicFormat? = when {
+            NaturalSort.isPdfName(entry.name) -> ComicFormat.PDF
+            !NaturalSort.isArchiveName(entry.name) -> null
+            entry.name.endsWith(".epub", true) -> ComicFormat.EPUB
+            else -> ComicFormat.ZIP
+        }
+        val rootImages = items.filter { !it.isCollection && NaturalSort.isImageName(it.name) }
+        if (rootImages.isNotEmpty()) {
+            val uri = warehouse.uriOrUrl.trimEnd('/') + "/"
+            results.add(DatabaseHelper.ScannedComic("WebDAV 根目录", uri, ComicFormat.FOLDER,
+                cover(uri, rootImages.first()), listOf(DatabaseHelper.ScannedChapter("单行本", uri, ComicFormat.FOLDER, pageCount = rootImages.size))))
+        }
         for (entry in items) {
             if (entry.name.startsWith(".")) continue
             onProgress?.invoke("WebDAV 扫描: ${entry.name}")
-            if (entry.isCollection) {
-                val subItems = try {
-                    client.listDirectory(entry.href).sortedWith { a, b -> NaturalSort.compare(a.name, b.name) }
-                } catch (_: Exception) {
-                    failures++
-                    continue
+            if (!entry.isCollection) {
+                val format = document(entry) ?: continue
+                results.add(DatabaseHelper.ScannedComic(entry.name.substringBeforeLast('.'), entry.href, format,
+                    cover(entry.href, entry), listOf(DatabaseHelper.ScannedChapter("全一卷", entry.href, format))))
+                continue
+            }
+            val chapters = mutableListOf<DatabaseHelper.ScannedChapter>()
+            var first: WebDavEntry? = null
+            fun walk(dir: WebDavEntry, path: String, depth: Int) {
+                if (!visited.add(dir.href.trimEnd('/'))) return
+                if (depth > 8) { failures++; return }
+                val children = try {
+                    client.listDirectory(dir.href).filterNot { it.name.startsWith(".") }
+                        .sortedWith { a, b -> NaturalSort.compare(a.name, b.name) }
+                } catch (_: Exception) { failures++; return }
+                val images = children.filter { !it.isCollection && NaturalSort.isImageName(it.name) }
+                if (images.isNotEmpty()) {
+                    if (first == null) first = images.first()
+                    chapters.add(DatabaseHelper.ScannedChapter(path.ifEmpty { "单行本" }, dir.href,
+                        ComicFormat.FOLDER, pageCount = images.size))
                 }
-                val chapters = mutableListOf<DatabaseHelper.ScannedChapter>()
-                for (sub in subItems) {
-                    when {
-                        sub.isCollection -> chapters.add(
-                            DatabaseHelper.ScannedChapter(sub.name, sub.href, ComicFormat.FOLDER)
-                        )
-                        NaturalSort.isArchiveName(sub.name) -> chapters.add(
-                            DatabaseHelper.ScannedChapter(
-                                sub.name.substringBeforeLast('.'),
-                                sub.href,
-                                if (sub.name.endsWith(".epub", true)) ComicFormat.EPUB else ComicFormat.ZIP
-                            )
-                        )
-                        NaturalSort.isPdfName(sub.name) -> chapters.add(
-                            DatabaseHelper.ScannedChapter(sub.name.substringBeforeLast('.'), sub.href, ComicFormat.PDF)
-                        )
+                for (sub in children) {
+                    val title = if (path.isBlank()) sub.name else "$path / ${sub.name}"
+                    if (sub.isCollection) walk(sub, title, depth + 1)
+                    else {
+                        val format = document(sub) ?: continue
+                        if (first == null) first = sub
+                        chapters.add(DatabaseHelper.ScannedChapter(title.substringBeforeLast('.'), sub.href, format))
                     }
                 }
-                if (chapters.isEmpty() && subItems.any { !it.isCollection && NaturalSort.isImageName(it.name) }) {
-                    chapters.add(DatabaseHelper.ScannedChapter("单行本", entry.href, ComicFormat.FOLDER))
-                }
-                if (chapters.isNotEmpty()) {
-                    results.add(
-                        DatabaseHelper.ScannedComic(
-                            title = entry.name,
-                            sourceUri = entry.href,
-                            format = ComicFormat.FOLDER,
-                            coverCacheKey = coverCache.makeKey(entry.href),
-                            chapters = chapters
-                        )
-                    )
-                }
-            } else if (NaturalSort.isArchiveName(entry.name) || NaturalSort.isPdfName(entry.name)) {
-                val fmt = when {
-                    NaturalSort.isPdfName(entry.name) -> ComicFormat.PDF
-                    entry.name.endsWith(".epub", true) -> ComicFormat.EPUB
-                    else -> ComicFormat.ZIP
-                }
-                results.add(
-                    DatabaseHelper.ScannedComic(
-                        title = entry.name.substringBeforeLast('.'),
-                        sourceUri = entry.href,
-                        format = fmt,
-                        coverCacheKey = coverCache.makeKey(entry.href),
-                        chapters = listOf(
-                            DatabaseHelper.ScannedChapter("全一卷", entry.href, fmt)
-                        )
-                    )
-                )
             }
+            walk(entry, "", 1)
+            if (chapters.isNotEmpty()) results.add(DatabaseHelper.ScannedComic(entry.name, entry.href,
+                ComicFormat.FOLDER, cover(entry.href, first), chapters))
         }
         return results
     }

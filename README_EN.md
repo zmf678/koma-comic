@@ -25,18 +25,21 @@
 
 ### 2. Multi-Source Local / WebDAV Libraries & Formats
 - **Local Directories (SAF)**: Persistent Storage Access Framework (`OpenDocumentTree`) permissions for internal storage and SD cards, with optional `.nomedia` creation and custom cover filenames.
-- **WebDAV libraries** support Basic authentication, scanning and reading on Android. Windows currently supports saving credentials and testing the connection.
+- **WebDAV** supports read-only access on both platforms. Enter the final folder URL and credentials, test it, then save and scan. The server must allow PROPFIND and GET. Use HTTPS and a single origin. Both apps index root images and scan up to eight levels of folders.
+- Android supports multiple repositories and groups nested folders as chapters. Windows supports one WebDAV connection and lists image folders separately. Windows protects the saved password with the current user account. Re-enter credentials after moving to another machine or account. Reading progress is local to each device.
+- Images are loaded on demand. Archives and PDFs are downloaded to a local cache before reading. Re-scan to pick up changes. A large archive may only get its cover after opening it.
 - Android keeps reading records when files are temporarily unavailable. Rescan after connectivity or file access returns. Windows restores both the page and the position within it in continuous scrolling mode.
 - **Supported Formats**:
   - Online comic source streams (`ComicFormat.ONLINE`)
   - Local / remote image folders (`jpg` / `jpeg` / `png` / `webp` / `bmp` / `gif`)
-  - Archive & e-book comics (`ZIP` / `CBZ` / `EPUB`)
-  - Native PDF rendering via Android `PdfRenderer` with adjustable render scale
+  - ZIP, CBZ and image-based EPUB, with OPF spine ordering for XHTML and SVG image references
+  - Native PDF rendering on Android and Windows
 
 ### 3. Immersive Reader & Floating Capsule Menu
 - **Edge-to-Edge Fullscreen with Transparent Status Bar Reveal**: Hides system status and navigation bars completely during reading, revealing a clean transparent status bar over a subtle top gradient only when tapping the center of the screen to open the menu.
 - **Floating Rounded Capsule Menu & Spread Pairing Pill**: Minimalist dark floating bottom capsule (progress seek bar, previous/next chapter, hexagon reader settings, bookmarks, chapters directory) topped by the **Change Spread Pairing (`更改跨页匹配`)** floating pill.
-- **Portrait Single Page / Landscape Double Spread (`AUTO_LANDSCAPE`)**: Automatically switches between single-page portrait and side-by-side double-page landscape spreads while preserving reading position on rotation.
+- **Android auto spread** works in continuous and horizontal modes. Native spreads are shown individually. Skip blank pages in the reader without renumbering bookmarks.
+- **Windows quality and margins** adjust image decoding and crop detected white borders. Enable chapter comments for supported online sources to browse the discussion at the end of an episode.
 - **Customizable Per-Comic Reader Profiles**: Vertical continuous scroll, Horizontal LTR, Horizontal RTL, pinch/double-tap zoom, customizable tap zones, volume-key flipping, smart white-margin trimming, blank-page detection, and bookmarks.
 
 ### 4. Translation and Appearance
@@ -88,7 +91,7 @@ koma-comic/
 ### Windows Desktop (Portable x64)
 
 #### Prerequisites
-- Windows 10 / 11 (x64) with built-in .NET Framework 4.x and Microsoft Edge WebView2 Runtime
+- Windows 10 / 11 (x64) with .NET Framework 4.8, system WinMetadata and Microsoft Edge WebView2 Runtime
 - Building the icon requires Python 3 and Pillow.
 
 #### Build Steps
@@ -98,7 +101,7 @@ powershell -ExecutionPolicy Bypass -File windows/build-windows.ps1
 gradle assembleWindows
 ```
 Portable output: `build/windows/KomaComic-windows-x64/KomaComic.exe`  
-Release archive: `build/release/KomaComic-v1.5.8-windows-x64.zip`
+Release archive: `build/release/KomaComic-v1.6.0-windows-x64.zip`
 
 The Windows build script stages the distribution separately and preserves existing portable data. Extract the ZIP outside the build directory for daily use so that cleaning build outputs will leave your reading history intact.
 

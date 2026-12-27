@@ -45,7 +45,7 @@ object PageSourceFactory {
             )
             return when (chapter.format) {
                 ComicFormat.ONLINE -> OnlineChapterPageSource(chapter)
-                ComicFormat.FOLDER -> WebDavFolderPageSource(client, chapter.sourceUri, context.cacheDir)
+                ComicFormat.FOLDER -> WebDavFolderPageSource(client, chapter.sourceUri, coverCache, warehouse?.webdavUser.orEmpty())
                 ComicFormat.ZIP, ComicFormat.EPUB -> {
                     val key = coverCache.makeKey("dav|${warehouse?.webdavUser}|${chapter.sourceUri}")
                     val localFile = coverCache.getTempArchiveFile(key, "zip")
@@ -182,7 +182,10 @@ class ZipPageSource(
                 all.add(e)
             }
         }
-        entries = all.sortedWith { a, b -> NaturalSort.compare(a.name, b.name) }
+        val sorted = all.sortedWith { a, b -> NaturalSort.compare(a.name, b.name) }
+        entries = if (zip.getEntry("META-INF/container.xml") != null) {
+            EpubSpine.images(zip, sorted.map { it.name }).mapNotNull { zip.getEntry(it) }
+        } else sorted
     }
 
     override val pageCount: Int get() = entries.size
@@ -219,8 +222,10 @@ class PdfPageSource(
         if (index !in 0 until renderer.pageCount) return null
         synchronized(lock) {
             renderer.openPage(index).use { page ->
-                val targetW = (page.width * scale).toInt().coerceIn(300, 3200)
-                val targetH = (page.height * scale).toInt().coerceIn(300, 4800)
+                val factor = minOf(scale, reqWidth.coerceAtLeast(300) / page.width.toFloat(),
+                    3200f / page.width, 4800f / page.height)
+                val targetW = (page.width * factor).toInt().coerceAtLeast(1)
+                val targetH = (page.height * factor).toInt().coerceAtLeast(1)
                 val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
                 bmp.eraseColor(Color.WHITE)
                 page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
@@ -247,24 +252,20 @@ class PdfPageSource(
 class WebDavFolderPageSource(
     private val client: WebDavClient,
     dirUrl: String,
-    private val cacheDir: File
+    private val cache: CoverCache,
+    private val user: String
 ) : ComicPageSource {
-    private val imageUrls: List<String> = client.listDirectory(dirUrl)
+    private val session = java.util.UUID.randomUUID().toString()
+    private val images = client.listDirectory(dirUrl)
         .filter { !it.isCollection && NaturalSort.isImageName(it.name) }
         .sortedWith { a, b -> NaturalSort.compare(a.name, b.name) }
-        .map { it.href }
 
-    override val pageCount: Int get() = imageUrls.size
+    override val pageCount: Int get() = images.size
 
     override fun loadPageBitmap(index: Int, reqWidth: Int, reqHeight: Int): Bitmap? {
-        val url = imageUrls.getOrNull(index) ?: return null
-        val file = File.createTempFile("dav-page", ".img", cacheDir)
-        try {
-            client.downloadToFile(url, file)
-            return ImageProcessor.decodeSampledBitmap({ file.inputStream() }, reqWidth, reqHeight)
-        } finally {
-            file.delete()
-        }
+        val entry = images.getOrNull(index) ?: return null
+        val file = cache.davImage(client, user, entry, session)
+        return ImageProcessor.decodeSampledBitmap({ file.inputStream() }, reqWidth, reqHeight)
     }
 
     override fun close() = Unit

@@ -24,6 +24,26 @@ import java.time.ZoneId
 
 class CoreEngineTest {
     @Test
+    fun skipsPreserveRawBookmarksAndSpreadOrder() {
+        val merged = SpreadSlotBuilder.buildSlots(7, DoublePageMode.MERGE, false, false,
+            isWidePage = { it == 4 }, skipped = setOf(1, 3))
+        assertEquals(listOf(PageSlot.Merged(0, 2), PageSlot.Single(4), PageSlot.Merged(5, 6)), merged)
+        assertEquals(0, SpreadSlotBuilder.findSlotForRawPage(merged, 2))
+        assertEquals(1, SpreadSlotBuilder.findSlotForRawPage(merged, 3))
+        val split = SpreadSlotBuilder.buildSlots(4, DoublePageMode.SPLIT, false, true,
+            isWidePage = { it == 2 }, skipped = setOf(1))
+        assertEquals(listOf(PageSlot.Single(0), PageSlot.SplitHalf(2, false), PageSlot.SplitHalf(2, true),
+            PageSlot.Single(3)), split)
+    }
+
+    @Test
+    fun emptyChapterKeepsAnExitAndTallStripsAreSampled() {
+        val slots = SpreadSlotBuilder.buildSlots(2, DoublePageMode.NORMAL, false, false, skipped = setOf(0, 1))
+        assertEquals(listOf(PageSlot.Single(0)), slots)
+        assertTrue(com.arkreader.comic.engine.ImageProcessor.calculateInSampleSize(800, 100000, 1080, 1800) >= 8)
+    }
+
+    @Test
     fun comicPreviewParsesTagsAndSynopsisFromSourceDetails() {
         val detail = VeneraScriptParser.parseComicDetailsResult("source", "id",
             """{"title":"作品","intro":"源简介","tags":[" 冒险 ",{"name":"校园"},"冒险",null,{"id":42}]}""")

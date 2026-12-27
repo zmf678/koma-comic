@@ -11,4 +11,5 @@
     <string name="tab_history">历史</string>
     <string name="continue_reading">继续阅读</string>
     <string name="empty_comics_tip">暂无漫画\n点击右上角或前往「仓库」添加本地/WebDAV目录</string>
+    <string name="reader_skip_blank">跳过空白页</string>
 </resources>

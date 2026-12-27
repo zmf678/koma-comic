@@ -105,7 +105,12 @@ class ComicReaderActivity : AppCompatActivity() {
     private var toolbarVisible = false
     private var lastWheelTurnMs = 0L
     private var prefetchJob: Job? = null
-    private var widePageRebuildPending = false
+    private var layoutJob: Job? = null
+    private val skippedPages = mutableSetOf<Int>()
+    private var readingBackwards = false
+    private var restoredRawPage = -1
+    @Volatile private var renderEpoch = 0
+    private val decodeSlots = Semaphore(3)
     private val prefetchSemaphore = Semaphore(2)
     private val inFlightSlotJobs = java.util.concurrent.ConcurrentHashMap<Int, Deferred<Bitmap?>>()
     private val pageBindJobs = java.util.WeakHashMap<ZoomableImageView, Job>()
@@ -489,7 +494,7 @@ class ComicReaderActivity : AppCompatActivity() {
 
     private fun updateOverlayActionPills() {
         if (!this::readerConfig.isInitialized) return
-        val showSpreadPill = readerConfig.scrollMode != ScrollMode.VERTICAL && effectiveDoublePageMode() == DoublePageMode.MERGE
+        val showSpreadPill = effectiveDoublePageMode() == DoublePageMode.MERGE
         binding.btnSpreadMatch.visibility = if (showSpreadPill) View.VISIBLE else View.GONE
         binding.btnSpreadMatch.text = if (readerConfig.firstPageSingle) {
             "跨页偏移 · 首页单页"
@@ -698,7 +703,10 @@ class ComicReaderActivity : AppCompatActivity() {
         pageSource?.close()
         pageSource = null
         widePageFlags = BooleanArray(0)
-        widePageRebuildPending = false
+        layoutJob?.cancel()
+        skippedPages.clear()
+        readingBackwards = false
+        restoredRawPage = -1
         bitmapCache.evictAll()
 
         chapterLoad = lifecycleScope.launch {
@@ -715,18 +723,8 @@ class ComicReaderActivity : AppCompatActivity() {
                         src.close()
                         error("该章节暂无可读页面")
                     }
-                    val flags = BooleanArray(src.pageCount)
-                    if (readerConfig.scrollMode != ScrollMode.VERTICAL &&
-                        readerConfig.doublePageMode != DoublePageMode.NORMAL &&
-                        chapter.format != ComicFormat.ONLINE && src.pageCount <= 400) {
-                        for (i in 0 until src.pageCount) {
-                            val size = src.getPageSize(i)
-                            if (size != null && size.first > size.second * 1.15f) {
-                                flags[i] = true
-                            }
-                        }
-                    }
-                    src to flags
+                    // Decode only the requested viewport. Wide/blank pages are discovered as they load.
+                    src to BooleanArray(src.pageCount)
                 }
             } catch (err: Exception) {
                 if (err is CancellationException && err !is TimeoutCancellationException) throw err
@@ -748,15 +746,24 @@ class ComicReaderActivity : AppCompatActivity() {
         }
     }
 
-    private fun scheduleWidePageRebuild() {
-        if (widePageRebuildPending) return
-        widePageRebuildPending = true
+    private fun noticePage(src: ComicPageSource, index: Int, bitmap: Bitmap) {
+        val wide = bitmap.width > bitmap.height * 1.15f
+        val blank = readerConfig.skipBlankPages && ImageProcessor.isBlankPage(bitmap)
+        if (!wide && !blank) return
         binding.root.post {
-            widePageRebuildPending = false
-            if (isDestroyed || pageSource == null || !this::readerConfig.isInitialized) return@post
-            val effective = effectiveDoublePageMode()
-            if (effective == DoublePageMode.MERGE || (effective == DoublePageMode.SPLIT && !app.prefs.splitAllPages)) {
-                val anchor = getCurrentRawPage()
+            if (isDestroyed || pageSource !== src || index !in widePageFlags.indices) return@post
+            val mode = effectiveDoublePageMode()
+            val changed = wide && !widePageFlags[index] && (mode == DoublePageMode.MERGE ||
+                (mode == DoublePageMode.SPLIT && !app.prefs.splitAllPages))
+            if (wide) widePageFlags[index] = true
+            val skip = blank && readerConfig.skipBlankPages && skippedPages.add(index)
+            if ((!skip && !changed) || layoutJob?.isActive == true) return@post
+            layoutJob = lifecycleScope.launch {
+                kotlinx.coroutines.delay(35)
+                if (src !== pageSource) return@launch
+                var anchor = getCurrentRawPage()
+                if (readerConfig.skipBlankPages && anchor in skippedPages && readingBackwards)
+                    anchor = (anchor downTo 0).firstOrNull { it !in skippedPages } ?: anchor
                 bitmapCache.evictAll()
                 rebuildSlotsAndRender(anchor)
             }
@@ -769,17 +776,22 @@ class ComicReaderActivity : AppCompatActivity() {
         cancelPageLoads()
         resetTranslations()
 
-        val effectiveMode = if (readerConfig.scrollMode == ScrollMode.VERTICAL) DoublePageMode.NORMAL else effectiveDoublePageMode()
+        val effectiveMode = effectiveDoublePageMode()
+        binding.rvVertical.adapter = null
+        binding.vpHorizontal.adapter = null
         slots = SpreadSlotBuilder.buildSlots(
             pageCount = count,
             effectiveMode = effectiveMode,
             firstPageSingle = readerConfig.firstPageSingle,
             mergeRightToLeft = readerConfig.mergeRightToLeft,
             isWidePage = { idx -> idx in widePageFlags.indices && widePageFlags[idx] },
-            splitAllPages = app.prefs.splitAllPages
+            splitAllPages = app.prefs.splitAllPages,
+            skipped = if (readerConfig.skipBlankPages) skippedPages else emptySet()
         )
 
         val slotIndex = SpreadSlotBuilder.findSlotForRawPage(slots, targetRawPage)
+        restoredRawPage = targetRawPage
+        currentSlotIndex = slotIndex
         binding.seekPage.max = (slots.size - 1).coerceAtLeast(0)
         updateOverlayActionPills()
 
@@ -788,11 +800,11 @@ class ComicReaderActivity : AppCompatActivity() {
             binding.vpHorizontal.visibility = View.GONE
             val lm = LinearLayoutManager(this)
             binding.rvVertical.layoutManager = lm
-            binding.rvVertical.setItemViewCacheSize(8)
+            binding.rvVertical.setItemViewCacheSize(2)
             (binding.rvVertical.itemAnimator as? SimpleItemAnimator)?.supportsChangeAnimations = false
+            binding.rvVertical.clearOnScrollListeners()
             binding.rvVertical.attachLiquidGlassScrollbar()
             binding.rvVertical.adapter = PageSlotAdapter(isVertical = true)
-            binding.rvVertical.clearOnScrollListeners()
             binding.rvVertical.addOnScrollListener(object : RecyclerView.OnScrollListener() {
                 override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
                     val pos = lm.findFirstVisibleItemPosition()
@@ -867,6 +879,8 @@ class ComicReaderActivity : AppCompatActivity() {
         if (slots.isEmpty()) return
         val nextSlot = slotIndex.coerceIn(0, slots.size - 1)
         if (nextSlot != currentSlotIndex) {
+            readingBackwards = nextSlot < currentSlotIndex
+            restoredRawPage = -1
             translationJob?.cancel()
             translationPrefetch?.cancel()
             val keep = nextSlot..(nextSlot + app.prefs.translationPrefetchPages)
@@ -1029,15 +1043,15 @@ class ComicReaderActivity : AppCompatActivity() {
         return when (slot) {
             is PageSlot.Single -> slot.rawIndex
             is PageSlot.SplitHalf -> slot.rawIndex
-            is PageSlot.Merged -> slot.leftRaw
+            is PageSlot.Merged -> if (restoredRawPage == slot.rightRaw) restoredRawPage else slot.leftRaw
         }
     }
 
     private fun preloadAdjacent(slotIndex: Int) {
+        prefetchJob?.cancel()
         val ahead = app.prefs.pagePrefetchCount
         if (ahead <= 0 || slots.isEmpty()) return
         val sourceRef = pageSource ?: return
-        prefetchJob?.cancel()
         prefetchJob = lifecycleScope.launch(Dispatchers.IO) {
             val targets = buildList {
                 for (offset in 1..ahead) {
@@ -1067,20 +1081,20 @@ class ComicReaderActivity : AppCompatActivity() {
     private suspend fun renderSlotBitmap(slotIndex: Int): Bitmap? {
         bitmapCache.get(slotIndex)?.let { return it }
         inFlightSlotJobs[slotIndex]?.let { return runCatching { it.await() }.getOrNull() }
-        val deferred = lifecycleScope.async(Dispatchers.IO) { renderSlotBitmapCore(slotIndex) }
+        val epoch = renderEpoch
+        val deferred = lifecycleScope.async(Dispatchers.IO, start = CoroutineStart.LAZY) {
+            decodeSlots.withPermit { if (renderEpoch == epoch) renderSlotBitmapCore(slotIndex, epoch) else null }
+        }
         val existing = inFlightSlotJobs.putIfAbsent(slotIndex, deferred)
         if (existing != null) {
             deferred.cancel()
             return runCatching { existing.await() }.getOrNull()
         }
-        return try {
-            deferred.await()
-        } finally {
-            inFlightSlotJobs.remove(slotIndex, deferred)
-        }
+        deferred.invokeOnCompletion { inFlightSlotJobs.remove(slotIndex, deferred) }
+        return deferred.await()
     }
 
-    private suspend fun renderSlotBitmapCore(slotIndex: Int): Bitmap? {
+    private suspend fun renderSlotBitmapCore(slotIndex: Int, epoch: Int): Bitmap? {
         bitmapCache.get(slotIndex)?.let { return it }
         val src = pageSource ?: return null
         val slot = slots.getOrNull(slotIndex) ?: return null
@@ -1091,12 +1105,12 @@ class ComicReaderActivity : AppCompatActivity() {
         val result: Bitmap? = when (slot) {
             is PageSlot.Single -> {
                 val raw = loadPage(src, slot.rawIndex, reqW, reqH) ?: return null
-                detectWidePageDynamic(slot.rawIndex, raw)
+                noticePage(src, slot.rawIndex, raw)
                 postProcess(raw)
             }
             is PageSlot.SplitHalf -> {
                 val raw = loadPage(src, slot.rawIndex, reqW * 2, reqH) ?: return null
-                detectWidePageDynamic(slot.rawIndex, raw)
+                noticePage(src, slot.rawIndex, raw)
                 val half = ImageProcessor.splitWideBitmap(raw, slot.leftHalf)
                 if (half !== raw) raw.recycle()
                 postProcess(half)
@@ -1104,13 +1118,10 @@ class ComicReaderActivity : AppCompatActivity() {
             is PageSlot.Merged -> {
                 val halfReqW = (reqW / 2).coerceAtLeast(720)
                 val leftRaw = loadPage(src, slot.leftRaw, halfReqW, reqH) ?: return null
-                val leftWide = detectWidePageDynamic(slot.leftRaw, leftRaw)
+                noticePage(src, slot.leftRaw, leftRaw)
                 val leftClean = postProcess(leftRaw) ?: leftRaw
                 val rightRaw = slot.rightRaw?.let { loadPage(src, it, halfReqW, reqH) }
-                val rightWide = if (rightRaw != null && slot.rightRaw != null) detectWidePageDynamic(slot.rightRaw, rightRaw) else false
-                if (leftWide || rightWide) {
-                    scheduleWidePageRebuild()
-                }
+                if (rightRaw != null) noticePage(src, slot.rightRaw, rightRaw)
                 if (rightRaw == null) {
                     leftClean
                 } else {
@@ -1124,33 +1135,22 @@ class ComicReaderActivity : AppCompatActivity() {
                 }
             }
         }
-        if (result != null && src === pageSource && slots.getOrNull(slotIndex) == slot) {
+        if (result != null && epoch == renderEpoch && src === pageSource && slots.getOrNull(slotIndex) == slot) {
             bitmapCache.put(slotIndex, result)
         }
         return result
     }
 
-    private fun detectWidePageDynamic(rawIndex: Int, bmp: Bitmap): Boolean {
-        if (rawIndex !in widePageFlags.indices) return false
-        if (bmp.width > bmp.height * 1.15f && !widePageFlags[rawIndex]) {
-            widePageFlags[rawIndex] = true
-            if (effectiveDoublePageMode() == DoublePageMode.MERGE ||
-                (effectiveDoublePageMode() == DoublePageMode.SPLIT && !app.prefs.splitAllPages)
-            ) {
-                scheduleWidePageRebuild()
-            }
-            return true
-        }
-        return widePageFlags[rawIndex]
+    private fun loadPage(source: ComicPageSource, index: Int, width: Int, height: Int): Bitmap? {
+        val bitmap = runCatching { source.loadPageBitmap(index, width, height) }.getOrNull() ?: return null
+        if (app.prefs.readerQuality == 0 || bitmap.width <= width) return bitmap
+        val targetHeight = (bitmap.height.toLong() * width / bitmap.width).toInt().coerceAtLeast(1)
+        val resized = Bitmap.createScaledBitmap(bitmap, width, targetHeight, true)
+        if (resized !== bitmap) bitmap.recycle()
+        return resized
     }
 
-    private fun loadPage(source: ComicPageSource, index: Int, width: Int, height: Int): Bitmap? =
-        runCatching { source.loadPageBitmap(index, width, height) }.getOrNull()
-
     private fun postProcess(bmp: Bitmap): Bitmap? {
-        if (readerConfig.skipBlankPages && ImageProcessor.isBlankPage(bmp)) {
-            return bmp
-        }
         return if (readerConfig.trimMargins) {
             ImageProcessor.trimWhiteMargins(
                 bmp,
@@ -1341,6 +1341,7 @@ class ComicReaderActivity : AppCompatActivity() {
     }
 
     private fun cancelPageLoads() {
+        renderEpoch++
         prefetchJob?.cancel()
         pageBindJobs.values.toList().forEach { it.cancel() }
         pageBindJobs.clear()
@@ -1353,7 +1354,9 @@ class ComicReaderActivity : AppCompatActivity() {
         if (pageSource == null || position != currentSlotIndex || position !in slots.indices ||
             view.tag != position || view.drawable == null || !view.isAttachedToWindow ||
             view.parent !== activePageRecycler()) return
-        val confirmed = chapterId to getCurrentRawPage()
+        val raw = getCurrentRawPage()
+        if (readerConfig.skipBlankPages && raw in skippedPages && skippedPages.size < widePageFlags.size) return
+        val confirmed = chapterId to raw
         if (displayedProgress == confirmed) return
         displayedProgress = confirmed
         startReadingClock()
@@ -1570,8 +1573,7 @@ class ComicReaderActivity : AppCompatActivity() {
             if (app.prefs.readerQuality != q) {
                 app.prefs.readerQuality = q
                 bitmapCache.evictAll()
-                binding.rvVertical.adapter?.notifyDataSetChanged()
-                binding.vpHorizontal.adapter?.notifyDataSetChanged()
+                rebuildSlotsAndRender(getCurrentRawPage())
                 syncReaderSettingsPanelState()
             }
         }
@@ -1755,6 +1757,14 @@ class ComicReaderActivity : AppCompatActivity() {
             app.prefs.allowDoubleTapZoom = isChecked
             binding.rvVertical.adapter?.notifyDataSetChanged()
             binding.vpHorizontal.adapter?.notifyDataSetChanged()
+        }
+
+        binding.swSkipBlankPages.setOnCheckedChangeListener(null)
+        binding.swSkipBlankPages.isChecked = readerConfig.skipBlankPages
+        binding.swSkipBlankPages.setOnCheckedChangeListener { _, enabled ->
+            persistReaderConfig(readerConfig.copy(skipBlankPages = enabled))
+            bitmapCache.evictAll()
+            rebuildSlotsAndRender(getCurrentRawPage())
         }
 
         binding.swTrimMargins.setOnCheckedChangeListener(null)

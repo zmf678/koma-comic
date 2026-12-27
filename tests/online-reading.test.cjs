@@ -13,6 +13,24 @@ function createRuntime() {
     return runtime;
 }
 
+test("chapter comments keep episode, pagination and read-only source scope", async () => {
+    const runtime = createRuntime();
+    const comic = { loadComments() { throw new Error("whole-book comments"); } };
+    assert.equal(runtime.__supportsChapterComments({ comic }), false);
+    await assert.rejects(runtime.__sourceChapterComments({ comic }, "id", "ep"), /单话评论/);
+    comic.loadChapterCommentsWithOptions = async (...args) => {
+        assert.deepEqual(args, ["id", "ep", 2, null, null]);
+        return { comments: [{ userName: "A", content: "  demo  " }, { content: "" }], maxPage: 3 };
+    };
+    assert.equal(runtime.__supportsChapterComments({ comic }), true);
+    const result = await runtime.__sourceChapterComments({ comic }, "id", "ep", 2);
+    assert.equal(result.comments.length, 1);
+    assert.equal(result.comments[0].content, "demo");
+    assert.equal(result.maxPage, 3);
+    comic.loadChapterComments = async () => ({ comments: [], maxPage: 0 });
+    assert.equal((await runtime.__sourceChapterComments({ comic }, "id", "ep", 1)).maxPage, 1);
+});
+
 test("chapter loading keeps source image keys and merges chapter and page headers", async () => {
     const runtime = createRuntime();
     const source = {

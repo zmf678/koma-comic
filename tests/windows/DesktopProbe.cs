@@ -39,6 +39,8 @@ public static class DesktopProbe
     }
     static void Layout(ScrollViewer view)
     {
+        view.Width = 800;
+        view.Height = 560;
         view.ApplyTemplate();
         view.Measure(new Size(800, 560));
         view.Arrange(new Rect(0, 0, 800, 560));
@@ -58,6 +60,8 @@ public static class DesktopProbe
     }
     static int Position(ScrollViewer view, StackPanel stack)
     {
+        if (!view.IsAncestorOf(stack))
+            return -1;
         for (int i = 0; i < stack.Children.Count; i++)
         {
             Image image = (Image)stack.Children[i];
@@ -79,6 +83,230 @@ public static class DesktopProbe
         }
         throw new Exception("Reader timed out");
     }
+    static void WaitUntil(Func<bool> ready, string stage)
+    {
+        var timer = Stopwatch.StartNew();
+        while (!ready())
+        {
+            if (timer.Elapsed.TotalSeconds > 40)
+                throw new TimeoutException(stage);
+            Pump();
+        }
+    }
+
+    static object Finish(object operation)
+    {
+        var task = (System.Threading.Tasks.Task)operation;
+        WaitUntil(() => task.IsCompleted, "asynchronous test");
+        task.GetAwaiter().GetResult();
+        return Read(task, "Result");
+    }
+
+    static string Control(string url, string action)
+    {
+        using (var client = new System.Net.WebClient { Proxy = null }) return client.DownloadString(
+            url + "control/" + action);
+    }
+
+    static object Card(object service, string title)
+    {
+        return ((IList)Invoke(service, "GetLocalComicCards"))
+            .Cast<object>()
+            .First(c => (string)Read(c, "Title") == title);
+    }
+
+    static BitmapImage Page(object service, object book, int page, int width)
+    {
+        return (BitmapImage)Finish(Invoke(service, "LoadLocalPageBitmapAsync", Read(book, "Id"), page, width));
+    }
+
+    static void TestMargins(Assembly reader, object service, string root)
+    {
+        string dir = Path.Combine(root, "Borders");
+        Directory.CreateDirectory(dir);
+        byte[] data = Enumerable.Repeat((byte)255, 600 * 800 * 4).ToArray();
+        for (int y = 80; y < 720; y++)
+            for (int x = 60; x < 540; x++)
+                data[(y * 600 + x) * 4] = 0;
+        var bitmap = BitmapSource.Create(600, 800, 96, 96, System.Windows.Media.PixelFormats.Bgra32, null, data,
+                                         600 * 4);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        using (var file = File.Create(Path.Combine(dir, "1.png"))) encoder.Save(file);
+        Invoke(service, "AddWarehousePath", dir);
+        object id = Read(Card(service, "Borders"), "Id");
+        var original = (BitmapImage)Finish(Invoke(service, "LoadLocalReaderImage", id, 0, 0, false));
+        var cropped = (BitmapImage)Finish(Invoke(service, "LoadLocalReaderImage", id, 0, 0, true));
+        Check(original.PixelWidth == 600 && cropped.PixelWidth >= 480 && cropped.PixelWidth < 510 &&
+                  cropped.PixelHeight < 750,
+              "white margin control crops actual image " + cropped.PixelWidth + "x" + cropped.PixelHeight);
+    }
+
+    static void TestCloud(Assembly reader, string exe, string assets, string dir, int port)
+    {
+        string url = "http://127.0.0.1:" + port + "/windows/";
+        Directory.CreateDirectory(dir);
+        Control(url, "reset");
+        var svc = reader.GetType("KomaComic.Windows.AppServices");
+        var service = Activator.CreateInstance(svc, new object[] { exe, assets, dir });
+        var defaults = Read(service, "ReaderDefaults");
+        Set(defaults, "PrefetchPages", 0);
+        Set(defaults, "Mode", "scroll");
+        Set(defaults, "Spread", "single");
+        var denied = new object[] { url, "", "", false };
+        string error = (string)Invoke(service, "TestWebDav", denied);
+        Check(!(bool)denied[3] && error.Contains("401"), "DAV 401 displayed");
+        Func<string> scan = () => (string)Finish(Invoke(service, "SyncDavAsync", url, "fixture", "fixture"));
+        Log(scan());
+        var books = (IList)Invoke(service, "GetLocalComicCards");
+        foreach (object book in books)
+            Log("Indexed " + Read(book, "Title"));
+        Check(books.Count == 8, "root, nested folder and document indexing");
+        var folder = Card(service, "专辑 + A");
+        string id = (string)Read(folder, "Id");
+        Check((int)Invoke(service, "GetLocalPageCount", id) == 3, "DAV directory count");
+        Check(Page(service, folder, 0, 340).PixelWidth == 96 && Page(service, folder, 1, 0).PixelWidth == 64,
+              "natural order and encoded path");
+        Page(service, folder, 0, 0);
+        Check(Control(url, "count/专辑 + A/2.png") == "1", "cover and full page reuse one GET");
+        foreach (string title in new[] { "Example", "Images", "Sample" })
+        {
+            object item = Card(service, title);
+            int count = (int)Invoke(service, "GetLocalPageCount", Read(item, "Id"));
+            var image = Page(service, item, 0, 0);
+            Check(image != null && count == (title == "Example" ? 3 : 2) &&
+                      (title == "Sample" ? image.PixelHeight > image.PixelWidth : image.PixelWidth == 96),
+                  title + " page count and decoded first page");
+        }
+        var window = Activator.CreateInstance(reader.GetType("KomaComic.Windows.KomaMainWindow"),
+                                              new object[] { service });
+        Invoke(window, "OpenLocalComicInReader", folder);
+        var view = (ScrollViewer)Get(window, "_readerScrollViewer");
+        var stack = (StackPanel)Get(window, "_readerScrollStack");
+        Settle(view, stack);
+        ((Slider)Get(window, "_readerSeekSlider")).Value = 3;
+        Settle(view, stack);
+        int previous = Int32.MaxValue;
+        foreach (string button in new[] { "_btnQUltra", "_btnQHigh", "_btnQSmooth" })
+        {
+            ((Button)Get(window, button)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Settle(view, stack);
+            var frame = (BitmapSource)((Image)stack.Children[2]).Source;
+            Check(frame != null && frame.PixelWidth < previous, button + " decoded width " + frame.PixelWidth);
+            previous = frame.PixelWidth;
+        }
+        Invoke(window, "CloseReader");
+        Check(Control(url, "count/专辑 + A/11.png") == "1", "changing quality reuses raw bytes");
+        Control(url, "partial");
+        Log(scan());
+        Check((string)Read(Card(service, "专辑 + A"), "Id") == id, "503 retains stable ID");
+        Control(url, "new");
+        Log(scan());
+        Check(Page(service, Card(service, "专辑 + A"), 0, 0).PixelWidth == 64,
+              "new ETag reloads changed image");
+        var reload = Activator.CreateInstance(svc, new object[] { exe, assets, dir });
+        Check((string)Read(reload, "WebDavPass") == "fixture" &&
+                  (int)Read(((IDictionary)Read(reload, "ComicPrefs"))[id], "LastPage") == 2,
+              "DAV credential and reading position survive restart");
+        Check(((IList)Invoke(reload, "GetLocalComicCards")).Count == 8, "persisted cloud catalog");
+        Invoke(reload, "RescanLocalLibrary");
+        Check(((IList)Invoke(reload, "GetLocalComicCards")).Count == 8, "local rescan preserves DAV");
+        foreach (int n in new[] { 399, 401 })
+        {
+            var timer = Stopwatch.StartNew();
+            Invoke(window, "OpenLocalComicInReader", Card(service, "Long" + n));
+            WaitUntil(() => stack.Children.Count == n, "prepare long chapter");
+            Settle(view, stack);
+            int held = stack.Children.OfType<Image>().Count(x => x.Source != null);
+            int gets = Int32.Parse(Control(url, "count/Long" + n + "/"));
+            Check(held <= 3 && gets <= 3 && gets > 0, n + " pages, first view " + held + " held, " + gets +
+                                                          " GET, " + timer.ElapsedMilliseconds + "ms");
+            Invoke(window, "CloseReader");
+        }
+        Invoke(service, "DisconnectDav");
+        Check(((IList)Invoke(service, "GetLocalComicCards")).Count == 0, "disconnect clears cloud index");
+        var panel = (Grid)Get(window, "_viewWarehouse");
+        ((TextBox)Get(window, "_webdavUrlBox")).Text = url;
+        ((TextBox)Get(window, "_webdavUserBox")).Text = "fixture";
+        ((PasswordBox)Get(window, "_webdavPassBox")).Password = "fixture";
+        Set(service, "ActiveCollectionId", "col_all");
+        FindAction(panel, "测试连接").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        WaitUntil(() => ((TextBlock)Get(window, "_webdavStatusText")).Text.Contains("连接成功"),
+                  "WebDAV connection button");
+        FindAction(panel, "保存并扫描").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        WaitUntil(() => !(bool)Get(window, "_scanningDav"), "WebDAV scan button");
+        Check(((Panel)Get(window, "_collectionGrid")).Children.Count == 8, "WebDAV save button populates bookshelf");
+        FindAction(panel, "断开仓库").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(((Panel)Get(window, "_collectionGrid")).Children.Count == 0, "disconnect button refreshes bookshelf");
+        TestDiscussion(reader, service, window, url);
+    }
+
+    static Button FindAction(DependencyObject node, string label)
+    {
+        var button = node as Button;
+        if (button != null && (string)button.Content == label) return button;
+        foreach (object item in LogicalTreeHelper.GetChildren(node))
+        {
+            if (!(item is DependencyObject)) continue;
+            var result = FindAction((DependencyObject)item, label);
+            if (result != null) return result;
+        }
+        return null;
+    }
+
+    static void TestDiscussion(Assembly reader, object service, object window, string url)
+    {
+        Invoke(service, "StartBackend");
+        object runner = Get(window, "_jsRunner");
+        try
+        {
+            var source = Activator.CreateInstance(reader.GetType("KomaComic.Windows.SourceItem"));
+            Set(source, "Key", "fixture");
+            Set(source, "Name", "Offline fixture");
+            Set(source, "Enabled", true);
+            Set(source, "CustomScript",
+                "class Fixture extends ComicSource { comic = { " + "loadEp: async()=>({images:['" + url +
+                    "root.png'],headers:{Authorization:'Basic Zml4dHVyZTpmaXh0dXJl'}})," +
+                    ("loadChapterComments: async (id,ep,page)=>({comments:[{userName:'Reader',content:ep+' " +
+                     "page '+page}],maxPage:2}) }; }"));
+            ((IList)Read(service, "Sources")).Add(source);
+            Invoke(runner, "InitializeAsync");
+            Check((bool)Finish(Invoke(runner, "SupportsChapterComments", source)),
+                  "WebView2 source exposes chapter comments");
+            var card = Activator.CreateInstance(reader.GetType("KomaComic.Windows.ComicCardModel"));
+            Set(card, "Uid", "fixture-post");
+            Set(card, "SourceKey", "fixture");
+            Set(card, "Id", "comic");
+            Set(card, "Title", "Fixture");
+            Type chapterType = reader.GetType("KomaComic.Windows.ChapterItem");
+            var chapters = (IList)Activator.CreateInstance(
+                typeof(System.Collections.Generic.List<>).MakeGenericType(chapterType));
+            var chapter = Activator.CreateInstance(chapterType);
+            Set(chapter, "Id", "ch1");
+            Set(chapter, "Title", "Chapter 1");
+            chapters.Add(chapter);
+            Set(Read(service, "ReaderDefaults"), "Mode", "ltr");
+            Set(Read(service, "ReaderDefaults"), "ShowCommentPage", true);
+            Invoke(window, "StartOnlineReader", card, chapters, 0, 0);
+            WaitUntil(() => (bool)Get(window, "_supportsComments") && (bool)Get(window, "_readerPageReady"),
+                      "online fixture page");
+            Invoke(window, "TurnReaderPage", 1);
+            var posts = (StackPanel)Get(window, "_posts");
+            WaitUntil(() => posts.Children.Count == 2, "comment page");
+            Check(((TextBlock)posts.Children[1]).Text == "ch1 page 1",
+                  "end-of-chapter discussion shows actual episode");
+            ((Button)Get(window, "_newerPosts")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            WaitUntil(() => posts.Children.Count == 2, "next comments");
+            Check(((TextBlock)posts.Children[1]).Text == "ch1 page 2", "next comment page");
+            Invoke(window, "CloseReader");
+        }
+        finally
+        {
+            ((IDisposable)runner).Dispose();
+            ((IDisposable)service).Dispose();
+        }
+    }
+
     [STAThread]
     public static int Main(string[] args)
     {
@@ -196,6 +424,9 @@ public static class DesktopProbe
             Check(stack.Children.OfType<Image>().Count(i => i.Source != null) <= 7,
                   "bounded active image references after seeks");
             Invoke(window, "CloseReader");
+            TestMargins(reader, service, test);
+            if (args.Length > 2)
+                TestCloud(reader, exe, assets, Path.Combine(test, "cloud"), Int32.Parse(args[2]));
             Log("ALL PASSED Windows WPF");
             return 0;
         }

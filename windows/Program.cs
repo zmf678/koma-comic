@@ -91,7 +91,7 @@ namespace KomaComic.Windows
 
     internal static class Program
     {
-        internal const string AppVersion = "1.5.8";
+        internal const string AppVersion = "1.6.0";
         internal const string GithubRepoSlug = "zmf678/koma-comic";
 
         [STAThread]
@@ -919,6 +919,9 @@ namespace KomaComic.Windows
         public string Format { get; set; }
         public string Path { get; set; }
         public int PageCount { get; set; }
+        public string DavOwner { get; set; }
+        public List<DavFile> RemoteFiles { get; set; }
+        public bool Unavailable { get; set; }
     }
 
     internal sealed class CookieEntry
@@ -983,7 +986,7 @@ namespace KomaComic.Windows
         }
     }
 
-    internal sealed class AppServices : IDisposable
+    internal sealed partial class AppServices : IDisposable
     {
         private static readonly string[] ImageExtensions = new string[] { ".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".avif" };
         private static readonly string[] ArchiveExtensions = new string[] { ".zip", ".cbz", ".epub" };
@@ -1664,14 +1667,14 @@ namespace KomaComic.Windows
             return DecodeFrozenImage(File.ReadAllBytes(full), decodeWidth);
         }
 
-        public async Task<BitmapImage> LoadComicImageAsync(string url, Dictionary<string, string> headers, int decodeWidth)
+        public async Task<BitmapImage> LoadComicImageAsync(string url, Dictionary<string, string> headers, int decodeWidth, bool trim = false)
         {
             if (string.IsNullOrEmpty(url)) return null;
             string memKey = url + "|w=" + decodeWidth;
             lock (_memoryThumbCache)
             {
                 BitmapImage cachedMem = null;
-                if (decodeWidth > 0 && _memoryThumbCache.TryGetValue(memKey, out cachedMem)) return cachedMem;
+                if (decodeWidth == 340 && _memoryThumbCache.TryGetValue(memKey, out cachedMem)) return cachedMem;
             }
 
             string diskKey = ComputeSha256Hex(url + "|" + SerializeHeadersKey(headers));
@@ -1731,8 +1734,8 @@ namespace KomaComic.Windows
             }
 
             if (rawBytes == null || rawBytes.Length < 16) return null;
-            BitmapImage bmp = await Task.Run<BitmapImage>(delegate () { return DecodeFrozenImage(rawBytes, decodeWidth); }).ConfigureAwait(false);
-            if (bmp != null && decodeWidth > 0)
+            BitmapImage bmp = await Task.Run<BitmapImage>(delegate () { return DecodeFrozenImage(rawBytes, decodeWidth, trim); }).ConfigureAwait(false);
+            if (bmp != null && decodeWidth == 340)
             {
                 lock (_memoryThumbCache)
                 {
@@ -1743,12 +1746,12 @@ namespace KomaComic.Windows
             return bmp;
         }
 
-        public async Task<BitmapImage> LoadSourcePageBitmapAsync(string key, Func<Task<byte[]>> loadBytes)
+        public async Task<BitmapImage> LoadSourcePageBitmapAsync(string key, int decodeWidth, bool trim, Func<Task<byte[]>> loadBytes)
         {
             string path = Path.Combine(_imageCacheDir, ComputeSha256Hex(key));
             if (File.Exists(path))
             {
-                BitmapImage cached = await Task.Run(() => DecodeFrozenImage(File.ReadAllBytes(path), 0));
+                BitmapImage cached = await Task.Run(() => DecodeFrozenImage(File.ReadAllBytes(path), decodeWidth, trim));
                 if (cached != null) return cached;
             }
 
@@ -1756,7 +1759,7 @@ namespace KomaComic.Windows
             try
             {
                 byte[] bytes = await loadBytes();
-                BitmapImage bitmap = await Task.Run(() => DecodeFrozenImage(bytes, 0));
+                BitmapImage bitmap = await Task.Run(() => DecodeFrozenImage(bytes, decodeWidth, trim));
                 if (bitmap != null && !File.Exists(path))
                 {
                     try
@@ -1771,7 +1774,12 @@ namespace KomaComic.Windows
             finally { _imgFetchLimit.Release(); }
         }
 
-        public async Task<BitmapImage> LoadLocalPageBitmapAsync(string localComicId, int pageIndex, int decodeWidth)
+        public Task<BitmapImage> LoadLocalPageBitmapAsync(string localComicId, int pageIndex, int decodeWidth)
+        {
+            return LoadLocalReaderImage(localComicId, pageIndex, decodeWidth, false);
+        }
+
+        public async Task<BitmapImage> LoadLocalReaderImage(string localComicId, int pageIndex, int decodeWidth, bool trim)
         {
             return await Task.Run<BitmapImage>(delegate ()
             {
@@ -1783,18 +1791,25 @@ namespace KomaComic.Windows
                     entries = localComicId == _indexedBookId ? _indexedEntries : null;
                 }
                 if (rec == null) return null;
+                if (rec.DavOwner != null && rec.Format != "FOLDER" && decodeWidth == 340 &&
+                    (rec.RemoteFiles[0].Length <= 0 || rec.RemoteFiles[0].Length > 8L * 1024 * 1024) && entries == null)
+                    return null;
                 if (entries == null) entries = GetLocalPageEntries(rec);
                 if (pageIndex < 0 || pageIndex >= entries.Count) return null;
 
                 byte[] bytes = null;
                 string entry = entries[pageIndex];
-                if (rec.Format == "FOLDER")
+                string path = rec.DavOwner == null ? rec.Path : CachedDavFile(rec, rec.Format == "FOLDER" ? pageIndex : 0);
+                if (rec.Format == "PDF")
+                    bytes = ComicFiles.PdfImage(path, pageIndex, decodeWidth).GetAwaiter().GetResult();
+                else if (rec.Format == "FOLDER")
                 {
-                    if (File.Exists(entry)) bytes = File.ReadAllBytes(entry);
+                    string image = rec.DavOwner == null ? entry : path;
+                    if (File.Exists(image)) bytes = File.ReadAllBytes(image);
                 }
-                else if (File.Exists(rec.Path))
+                else if (File.Exists(path))
                 {
-                    using (ZipArchive zip = ZipFile.OpenRead(rec.Path))
+                    using (ZipArchive zip = ZipFile.OpenRead(path))
                     {
                         ZipArchiveEntry ze = zip.GetEntry(entry);
                         if (ze != null)
@@ -1808,35 +1823,83 @@ namespace KomaComic.Windows
                         }
                     }
                 }
-                return bytes != null ? DecodeFrozenImage(bytes, decodeWidth) : null;
+                return bytes != null ? DecodeFrozenImage(bytes, decodeWidth, trim) : null;
             }).ConfigureAwait(false);
         }
 
         public int GetLocalPageCount(string localComicId)
         {
+            LocalComicRecord rec;
+            lock (_warehouseLock) { if (!_localComicsById.TryGetValue(localComicId, out rec)) return 0; }
+            var entries = GetLocalPageEntries(rec);
             lock (_warehouseLock)
             {
-                LocalComicRecord rec = null;
-                if (_localComicsById.TryGetValue(localComicId, out rec))
-                {
-                    _indexedEntries = GetLocalPageEntries(rec);
-                    _indexedBookId = localComicId;
-                    return _indexedEntries.Count;
-                }
+                LocalComicRecord current;
+                if (!_localComicsById.TryGetValue(localComicId, out current) || !ReferenceEquals(current, rec))
+                    throw new IOException("书库已刷新，请重新打开");
+                _indexedEntries = entries;
+                _indexedBookId = localComicId;
+                if (rec.PageCount != entries.Count) { rec.PageCount = entries.Count; SaveLocalLibrary(); }
             }
-            return 0;
+            return entries.Count;
         }
 
-        private static BitmapImage DecodeFrozenImage(byte[] bytes, int decodeWidth)
+        // Only trim continuous, near-white outside rows/columns. Keep a safety margin on the artwork.
+        private static Int32Rect PaperBounds(byte[] bytes, int width, int height)
+        {
+            if (width < 48 || height < 48) return Int32Rect.Empty;
+            var preview = new BitmapImage();
+            using (var stream = new MemoryStream(bytes))
+            {
+                preview.BeginInit();
+                preview.CacheOption = BitmapCacheOption.OnLoad;
+                preview.StreamSource = stream;
+                if (width >= height) preview.DecodePixelWidth = Math.Min(width, 512);
+                else preview.DecodePixelHeight = Math.Min(height, 512);
+                preview.EndInit();
+            }
+            int w = preview.PixelWidth, h = preview.PixelHeight;
+            if (w < 16 || h < 16) return Int32Rect.Empty;
+            var converted = new FormatConvertedBitmap(preview, PixelFormats.Bgra32, null, 0);
+            byte[] pixels = new byte[w * h * 4];
+            converted.CopyPixels(pixels, w * 4, 0);
+            int left = w, top = h, right = -1, bottom = -1;
+            for (int y = 0; y < h; ++y)
+                for (int x = 0; x < w; ++x)
+                {
+                    int offset = (y * w + x) * 4;
+                    if (pixels[offset + 3] < 16 || (pixels[offset] >= 242 && pixels[offset + 1] >= 242 && pixels[offset + 2] >= 242)) continue;
+                    left = Math.Min(left, x); top = Math.Min(top, y);
+                    right = Math.Max(right, x); bottom = Math.Max(bottom, y);
+                }
+            if (right < left) return Int32Rect.Empty;
+            int l = Math.Max(0, Math.Min(left - 2, w / 6)) * width / w;
+            int t = Math.Max(0, Math.Min(top - 2, h / 6)) * height / h;
+            int r = Math.Max(0, Math.Min(w - right - 3, w / 6)) * width / w;
+            int b = Math.Max(0, Math.Min(h - bottom - 3, h / 6)) * height / h;
+            return new Int32Rect(l, t, width - l - r, height - t - b);
+        }
+
+        private static BitmapImage DecodeFrozenImage(byte[] bytes, int decodeWidth, bool trim = false)
         {
             try
             {
                 using (MemoryStream ms = new MemoryStream(bytes))
                 {
+                    var frame = BitmapFrame.Create(ms, BitmapCreateOptions.DelayCreation | BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.None);
+                    int nativeWidth = frame.PixelWidth, nativeHeight = frame.PixelHeight;
+                    if (nativeWidth <= 0 || nativeHeight <= 0) return null;
+                    var bounds = trim ? PaperBounds(bytes, nativeWidth, nativeHeight) : Int32Rect.Empty;
+                    if (!bounds.IsEmpty) { nativeWidth = bounds.Width; nativeHeight = bounds.Height; }
+                    int safeWidth = (int)Math.Sqrt(24000000.0 * nativeWidth / nativeHeight);
+                    int wanted = Math.Min(safeWidth, decodeWidth > 0 ? decodeWidth : nativeWidth);
+                    decodeWidth = wanted < nativeWidth ? Math.Max(1, wanted) : 0;
+                    ms.Position = 0;
                     BitmapImage bmp = new BitmapImage();
                     bmp.BeginInit();
                     bmp.CacheOption = BitmapCacheOption.OnLoad;
                     bmp.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
+                    if (!bounds.IsEmpty) bmp.SourceRect = bounds;
                     if (decodeWidth > 0) bmp.DecodePixelWidth = decodeWidth;
                     bmp.StreamSource = ms;
                     bmp.EndInit();
@@ -1888,8 +1951,10 @@ namespace KomaComic.Windows
                         Id = rec.Id,
                         IsLocal = true,
                         Title = rec.Title,
-                        SubTitle = rec.Format + " · " + rec.PageCount + " 页",
-                        Badge = rec.Format == "ARCHIVE" ? "压缩包" : "本地",
+                        SubTitle = (rec.DavOwner != null ? "WebDAV · " : "") + rec.Format +
+                            (rec.PageCount > 0 ? " · " + rec.PageCount + " 页" : " · 打开后读取页数"),
+                        Badge = rec.Unavailable ? "暂不可用" : rec.DavOwner != null ? "WebDAV" :
+                            rec.Format == "ARCHIVE" ? "压缩包" : rec.Format == "PDF" ? "PDF" : "本地",
                         CoverUrl = "",
                         Headers = new Dictionary<string, string>()
                     });
@@ -1898,18 +1963,28 @@ namespace KomaComic.Windows
             }
         }
 
-        public void AddWarehousePath(string path)
+        public void AddWarehousePath(string path) { AddWarehousePaths(new[] { path }); }
+
+        public void AddWarehousePaths(IEnumerable<string> paths)
         {
             lock (_warehouseLock)
             {
-                foreach (string existing in WarehousePaths)
-                {
-                    if (string.Equals(existing, path, StringComparison.OrdinalIgnoreCase)) return;
-                }
-                WarehousePaths.Add(path);
+                foreach (string path in paths)
+                    if (!WarehousePaths.Contains(path, StringComparer.OrdinalIgnoreCase)) WarehousePaths.Add(path);
                 SaveWarehousePaths();
                 RescanLocalLibraryLocked();
             }
+        }
+
+        public void SetGlobalReading(bool enabled, ReaderPrefModel current)
+        {
+            if (enabled)
+            {
+                ReaderDefaults = current.Clone();
+                ReaderDefaults.LastPage = ReaderDefaults.LastChapterIdx = ReaderDefaults.ScrollOffsetPermille = 0;
+            }
+            ReaderDefaults.ApplyGlobal = enabled;
+            SaveState();
         }
 
         public void RemoveWarehousePath(string path)
@@ -1931,10 +2006,11 @@ namespace KomaComic.Windows
         {
             _indexedEntries = null;
             _indexedBookId = null;
-            _localComicsById.Clear();
+            foreach (var book in _localComicsById.Values.Where(c => c.DavOwner == null).ToList())
+                _localComicsById.Remove(book.Id);
             foreach (string root in WarehousePaths)
             {
-                if (File.Exists(root) && IsArchiveFile(root)) TryIndexArchive(root);
+                if (File.Exists(root) && (IsArchiveFile(root) || IsPdf(root))) TryIndexArchive(root);
                 else if (Directory.Exists(root)) ScanDirectoryForComics(root, 0);
             }
             SaveLocalLibrary();
@@ -1950,7 +2026,7 @@ namespace KomaComic.Windows
                 foreach (string f in files)
                 {
                     if (IsImageFile(f)) imgCount++;
-                    else if (IsArchiveFile(f)) TryIndexArchive(f);
+                    else if (IsArchiveFile(f) || IsPdf(f)) TryIndexArchive(f);
                 }
                 if (imgCount > 0)
                 {
@@ -1979,14 +2055,9 @@ namespace KomaComic.Windows
         {
             try
             {
-                int pageCount = 0;
-                using (ZipArchive zip = ZipFile.OpenRead(archivePath))
-                {
-                    foreach (ZipArchiveEntry entry in zip.Entries)
-                    {
-                        if (!string.IsNullOrEmpty(entry.Name) && IsImageFile(entry.FullName)) pageCount++;
-                    }
-                }
+                int pageCount;
+                if (IsPdf(archivePath)) pageCount = ComicFiles.PdfCount(archivePath);
+                else using (ZipArchive zip = ZipFile.OpenRead(archivePath)) pageCount = ComicFiles.Images(zip, IsImageFile).Count;
                 if (pageCount > 0)
                 {
                     string full = Path.GetFullPath(archivePath);
@@ -1995,7 +2066,7 @@ namespace KomaComic.Windows
                     {
                         Id = id,
                         Title = Path.GetFileNameWithoutExtension(full),
-                        Format = "ARCHIVE",
+                        Format = IsPdf(archivePath) ? "PDF" : "ARCHIVE",
                         Path = full,
                         PageCount = pageCount
                     };
@@ -2006,51 +2077,27 @@ namespace KomaComic.Windows
 
         private List<string> GetLocalPageEntries(LocalComicRecord rec)
         {
-            List<string> list = new List<string>();
-            if (rec.Format == "FOLDER" && Directory.Exists(rec.Path))
+            if (rec.Format == "FOLDER")
             {
-                foreach (string f in Directory.GetFiles(rec.Path)) if (IsImageFile(f)) list.Add(f);
-                list.Sort(NaturalComparer.Instance);
+                if (rec.DavOwner != null) return rec.RemoteFiles.Select(f => f.Url).ToList();
+                return Directory.GetFiles(rec.Path).Where(IsImageFile).OrderBy(s => s, NaturalComparer.Instance).ToList();
             }
-            else if (File.Exists(rec.Path))
-            {
-                using (ZipArchive zip = ZipFile.OpenRead(rec.Path))
-                {
-                    foreach (ZipArchiveEntry entry in zip.Entries)
-                    {
-                        if (!string.IsNullOrEmpty(entry.Name) && IsImageFile(entry.FullName)) list.Add(entry.FullName);
-                    }
-                }
-                list.Sort(NaturalComparer.Instance);
-            }
-            return list;
+            string path = rec.DavOwner == null ? rec.Path : CachedDavFile(rec, 0);
+            if (rec.Format == "PDF") return Enumerable.Range(0, ComicFiles.PdfCount(path)).Select(i => i.ToString()).ToList();
+            using (ZipArchive zip = ZipFile.OpenRead(path)) return ComicFiles.Images(zip, IsImageFile);
         }
 
         public string TestWebDav(string url, string user, string pass, out bool ok)
         {
             ok = false;
-            if (string.IsNullOrWhiteSpace(url)) return "请输入 WebDAV 服务器地址";
             try
             {
-                HttpWebRequest webReq = (HttpWebRequest)WebRequest.Create(url);
-                webReq.Method = "PROPFIND";
-                webReq.Headers["Depth"] = "0";
-                webReq.Timeout = 10000;
-                if (!string.IsNullOrEmpty(user) || !string.IsNullOrEmpty(pass))
-                {
-                    webReq.Headers["Authorization"] = "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(user + ":" + pass));
-                }
-                using (HttpWebResponse webResp = (HttpWebResponse)webReq.GetResponse())
-                {
-                    int code = (int)webResp.StatusCode;
-                    ok = code >= 200 && code < 400;
-                    return "连接成功 (HTTP " + code + ")";
-                }
+                var dav = new DavClient(url, user, pass);
+                int count = dav.List(dav.Root).Count;
+                ok = true;
+                return "连接成功，可读取 " + count + " 个条目";
             }
-            catch (WebException wex)
-            {
-                return "连接失败: " + wex.Message;
-            }
+            catch (Exception error) { return "连接失败：" + error.Message; }
         }
 
         private void LoadPersistentStores()
@@ -2138,6 +2185,12 @@ namespace KomaComic.Windows
                             WebDavUrl = JsonUtil.GetStr(wd, "url", "");
                             WebDavUser = JsonUtil.GetStr(wd, "username", "");
                             WebDavPass = JsonUtil.GetStr(wd, "password", "");
+                            try
+                            {
+                                string encrypted = JsonUtil.GetStr(wd, "protectedPassword", "");
+                                if (encrypted.Length > 0) WebDavPass = TranslationModel.DecryptSecret(encrypted);
+                            }
+                            catch (CryptographicException) { WebDavPass = ""; }
                         }
                         object rdObj = null;
                         if (st.TryGetValue("readerDefaults", out rdObj) && rdObj is Dictionary<string, object>)
@@ -2271,7 +2324,7 @@ namespace KomaComic.Windows
                     root["translationPrefetchPages"] = TranslationPrefetchPages;
                     root["feedbackGithubToken"] = FeedbackProtectedToken ?? "";
                     root["activeCollectionId"] = ActiveCollectionId;
-                    root["webdav"] = new Dictionary<string, object> { { "url", WebDavUrl ?? "" }, { "username", WebDavUser ?? "" }, { "password", WebDavPass ?? "" } };
+                    root["webdav"] = new Dictionary<string, object> { { "url", WebDavUrl ?? "" }, { "username", WebDavUser ?? "" }, { "protectedPassword", String.IsNullOrEmpty(WebDavPass) ? "" : Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(WebDavPass), null, DataProtectionScope.CurrentUser)) } };
                     root["readerDefaults"] = SerializePref(ReaderDefaults);
 
                     Dictionary<string, object> cp = new Dictionary<string, object>();
@@ -2407,7 +2460,13 @@ namespace KomaComic.Windows
         private void SaveVeneraStorage() { try { File.WriteAllText(_veneraStorageFile, JsonUtil.CreateSerializer().Serialize(_veneraStorage), Encoding.UTF8); } catch { } }
         private void SaveCookies() { try { File.WriteAllText(_cookiesFile, JsonUtil.CreateSerializer().Serialize(_cookies), Encoding.UTF8); } catch { } }
         private void SaveWarehousePaths() { try { File.WriteAllText(_warehouseFile, JsonUtil.CreateSerializer().Serialize(WarehousePaths), Encoding.UTF8); } catch { } }
-        private void SaveLocalLibrary() { try { File.WriteAllText(_localLibFile, JsonUtil.CreateSerializer().Serialize(new List<LocalComicRecord>(_localComicsById.Values)), Encoding.UTF8); } catch { } }
+        private void SaveLocalLibrary()
+        {
+            string tmp = _localLibFile + ".part";
+            File.WriteAllText(tmp, JsonUtil.CreateSerializer().Serialize(_localComicsById.Values.ToList()), Encoding.UTF8);
+            if (File.Exists(_localLibFile)) File.Replace(tmp, _localLibFile, null);
+            else File.Move(tmp, _localLibFile);
+        }
 
         private string GetCookieHeaderForUrl(string url)
         {
@@ -3028,7 +3087,7 @@ namespace KomaComic.Windows
         }
     }
 
-    internal sealed class VeneraJsRunner : IDisposable
+    internal sealed partial class VeneraJsRunner : IDisposable
     {
         private static readonly Regex ClassRegex = new Regex(@"class\s+([A-Za-z_$][A-Za-z0-9_$]*)\s+extends\s+ComicSource\b");
         private readonly AppServices _services;
@@ -5253,9 +5312,13 @@ namespace KomaComic.Windows
             double cardW = 0,
             double cardH = 0)
         {
-            BitmapImage bmp = card.IsLocal
-                ? await _services.LoadLocalPageBitmapAsync(card.Id, 0, 340)
-                : await _services.LoadComicImageAsync(card.CoverUrl, card.Headers, 340);
+            BitmapImage bmp;
+            try
+            {
+                bmp = card.IsLocal ? await _services.LoadLocalPageBitmapAsync(card.Id, 0, 340)
+                    : await _services.LoadComicImageAsync(card.CoverUrl, card.Headers, 340);
+            }
+            catch (Exception) { status.Text = "封面暂不可用"; return; }
             if (bmp != null)
             {
                 targetImg.Source = bmp;
@@ -6077,18 +6140,26 @@ namespace KomaComic.Windows
             _services.SaveState();
         }
 
+        private async void ChangeLocalLibrary(Action change)
+        {
+            try
+            {
+                await Task.Run(change);
+                RefreshLibraryViews();
+                ShowToast("书架已更新，共 " + _services.GetLocalComicCards().Count + " 本");
+            }
+            catch (Exception ex) { ShowToast("更新书架失败：" + ex.Message); }
+        }
+
         private void AddLocalFolderAction()
         {
             using (System.Windows.Forms.FolderBrowserDialog fbd = new System.Windows.Forms.FolderBrowserDialog())
             {
-                fbd.Description = "选择包含漫画图片目录或 ZIP/CBZ/EPUB 的文件夹";
+                fbd.Description = "选择包含漫画图片目录、ZIP、CBZ、EPUB 或 PDF 的文件夹";
                 if (fbd.ShowDialog() == System.Windows.Forms.DialogResult.OK)
                 {
-                    _services.AddWarehousePath(fbd.SelectedPath);
-                    RenderWarehouseView();
-                    RenderCollectionsView();
-                    if (_services.ActiveHomeMode == "local") LoadActiveFeedAsync(1);
-                    ShowToast("已添加并扫描：" + _services.GetLocalComicCards().Count + " 本本地漫画");
+                    string path = fbd.SelectedPath;
+                    ChangeLocalLibrary(() => _services.AddWarehousePath(path));
                 }
             }
         }
@@ -6097,26 +6168,55 @@ namespace KomaComic.Windows
         {
             using (System.Windows.Forms.OpenFileDialog ofd = new System.Windows.Forms.OpenFileDialog())
             {
-                ofd.Filter = "漫画压缩包 (*.zip;*.cbz;*.epub)|*.zip;*.cbz;*.epub|所有文件 (*.*)|*.*";
+                ofd.Filter = "漫画文件 (*.zip;*.cbz;*.epub;*.pdf)|*.zip;*.cbz;*.epub;*.pdf|所有文件 (*.*)|*.*";
                 ofd.Multiselect = true;
                 if (ofd.ShowDialog() == System.Windows.Forms.DialogResult.OK)
                 {
-                    foreach (string f in ofd.FileNames) _services.AddWarehousePath(f);
-                    RenderWarehouseView();
-                    RenderCollectionsView();
-                    if (_services.ActiveHomeMode == "local") LoadActiveFeedAsync(1);
-                    ShowToast("导入完成：" + _services.GetLocalComicCards().Count + " 本本地漫画");
+                    string[] files = ofd.FileNames;
+                    ChangeLocalLibrary(() => _services.AddWarehousePaths(files));
                 }
             }
         }
 
-        private void RescanLocalLibraryAction()
+        private void RefreshLibraryViews()
         {
-            _services.RescanLocalLibrary();
             RenderWarehouseView();
             RenderCollectionsView();
             if (_services.ActiveHomeMode == "local") LoadActiveFeedAsync(1);
-            ShowToast("重新扫描完成：" + _services.GetLocalComicCards().Count + " 本本地漫画");
+        }
+
+        private bool _scanningDav;
+        private async Task ScanDavAsync(string url, string user, string password)
+        {
+            if (_scanningDav) { ShowToast("WebDAV 正在扫描中"); return; }
+            _scanningDav = true;
+            _webdavStatusText.Text = "正在读取目录…";
+            try
+            {
+                string result = await _services.SyncDavAsync(url, user, password);
+                RefreshLibraryViews();
+                _webdavStatusText.Text = result;
+                ShowToast(result);
+            }
+            catch (Exception error)
+            {
+                _webdavStatusText.Text = "扫描失败，已保留原记录";
+                ShowToast(error.Message);
+            }
+            finally { _scanningDav = false; }
+        }
+
+        private async void RescanLocalLibraryAction()
+        {
+            try
+            {
+                await Task.Run(() => _services.RescanLocalLibrary());
+                RefreshLibraryViews();
+                if (!String.IsNullOrWhiteSpace(_services.WebDavUrl))
+                    await ScanDavAsync(_services.WebDavUrl, _services.WebDavUser, _services.WebDavPass);
+                else ShowToast("已扫描 " + _services.GetLocalComicCards().Count + " 本漫画");
+            }
+            catch (Exception error) { ShowToast(error.Message); }
         }
 
         /* ================= COLLECTIONS VIEW ================= */
@@ -6154,7 +6254,7 @@ namespace KomaComic.Windows
                 };
             };
 
-            btns.Children.Add(makeGlassPillAction("+ 导入压缩包", ImportLocalArchiveAction, new Thickness(0, 0, 8, 6)));
+            btns.Children.Add(makeGlassPillAction("+ 导入漫画文件", ImportLocalArchiveAction, new Thickness(0, 0, 8, 6)));
             btns.Children.Add(makeGlassPillAction("↻ 重新扫描", RescanLocalLibraryAction, new Thickness(0, 0, 8, 6)));
             btns.Children.Add(makeGlassPillAction("+ 新建作品集", delegate
             {
@@ -6404,7 +6504,7 @@ namespace KomaComic.Windows
             StackPanel btns = new StackPanel { Orientation = Orientation.Horizontal };
             DockPanel.SetDock(btns, Dock.Right);
             Button btnFolder = UiTheme.MakeButton("+ 添加本地文件夹", true, false);
-            Button btnArchive = UiTheme.MakeButton("+ 导入压缩包", false, false);
+            Button btnArchive = UiTheme.MakeButton("+ 导入漫画文件", false, false);
             Button btnRescan = UiTheme.MakeButton("↻ 重新扫描", false, false);
             btnFolder.Margin = new Thickness(0, 0, 8, 0);
             btnArchive.Margin = new Thickness(0, 0, 8, 0);
@@ -6418,7 +6518,7 @@ namespace KomaComic.Windows
 
             StackPanel titles = new StackPanel();
             titles.Children.Add(new TextBlock { Text = "漫画仓库", FontSize = 22, FontWeight = FontWeights.Bold });
-            TextBlock sub = new TextBlock { Text = "挂载本机漫画目录、ZIP / CBZ / EPUB 压缩包或配置 WebDAV 云端仓库", FontSize = 13, Margin = new Thickness(0, 4, 0, 0) };
+            TextBlock sub = new TextBlock { Text = "本地与 WebDAV 共用书架，支持图片目录、ZIP、CBZ、图片型 EPUB 和 PDF", FontSize = 13, Margin = new Thickness(0, 4, 0, 0) };
             sub.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextMuted");
             titles.Children.Add(sub);
             header.Children.Add(titles);
@@ -6451,7 +6551,7 @@ namespace KomaComic.Windows
             _webdavStatusText.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextMuted");
             DockPanel.SetDock(_webdavStatusText, Dock.Right);
             dcHeader.Children.Add(_webdavStatusText);
-            dcHeader.Children.Add(new TextBlock { Text = "WebDAV 云端仓库（仅保存配置与测试连接）", FontSize = 15, FontWeight = FontWeights.Bold });
+            dcHeader.Children.Add(new TextBlock { Text = "WebDAV 云端仓库", FontSize = 15, FontWeight = FontWeights.Bold });
             dcStack.Children.Add(dcHeader);
 
             dcStack.Children.Add(new TextBlock { Text = "服务器地址 (URL)", FontSize = 12, Margin = new Thickness(0, 0, 0, 4) });
@@ -6478,16 +6578,20 @@ namespace KomaComic.Windows
             dcStack.Children.Add(credGrid);
 
             StackPanel davBtns = new StackPanel { Orientation = Orientation.Horizontal };
-            Button btnSaveDav = UiTheme.MakeButton("保存配置", true, false);
+            Button btnSaveDav = UiTheme.MakeButton("保存并扫描", true, false);
             Button btnTestDav = UiTheme.MakeButton("测试连接", false, false);
             btnTestDav.Margin = new Thickness(10, 0, 0, 0);
-            btnSaveDav.Click += delegate (object s, RoutedEventArgs e)
-            {
-                _services.WebDavUrl = _webdavUrlBox.Text.Trim();
-                _services.WebDavUser = _webdavUserBox.Text.Trim();
-                _services.WebDavPass = _webdavPassBox.Password;
-                _services.SaveState();
-                ShowToast("WebDAV 配置已保存");
+            btnSaveDav.Click += async delegate { await ScanDavAsync(_webdavUrlBox.Text.Trim(), _webdavUserBox.Text.Trim(), _webdavPassBox.Password); };
+            Button disconnect = UiTheme.MakeButton("断开仓库", false, false);
+            disconnect.Margin = new Thickness(10, 0, 0, 0);
+            disconnect.Click += delegate {
+                try
+                {
+                    _services.DisconnectDav();
+                    RefreshLibraryViews();
+                    _webdavStatusText.Text = "已断开，阅读记录已保留";
+                }
+                catch (Exception error) { ShowToast(error.Message); }
             };
             btnTestDav.Click += async delegate (object s, RoutedEventArgs e)
             {
@@ -6500,6 +6604,9 @@ namespace KomaComic.Windows
             };
             davBtns.Children.Add(btnSaveDav);
             davBtns.Children.Add(btnTestDav);
+            davBtns.Children.Add(disconnect);
+            dcStack.Children.Add(new TextBlock { Text = "保存后可在本地书架阅读。换仓库或断开连接会移除当前远端索引，保留阅读记录。",
+                TextWrapping = TextWrapping.Wrap, FontSize = 12, Margin = new Thickness(0, 0, 0, 12) });
             dcStack.Children.Add(davBtns);
             davCard.Child = dcStack;
             stack.Children.Add(davCard);
@@ -6511,7 +6618,7 @@ namespace KomaComic.Windows
 
         private void RenderWarehouseView()
         {
-            _warehouseCountBadge.Text = _services.GetLocalComicCards().Count + " 本本地漫画";
+            _warehouseCountBadge.Text = _services.GetLocalComicCards().Count + " 本漫画（含 WebDAV）";
             _webdavUrlBox.Text = _services.WebDavUrl ?? "";
             _webdavUserBox.Text = _services.WebDavUser ?? "";
             _webdavPassBox.Password = _services.WebDavPass ?? "";
@@ -6539,9 +6646,7 @@ namespace KomaComic.Windows
                 row.Child = dp;
                 bRem.Click += delegate (object s, RoutedEventArgs e)
                 {
-                    _services.RemoveWarehousePath(capPath);
-                    RenderWarehouseView();
-                    if (_services.ActiveHomeMode == "local") LoadActiveFeedAsync(1);
+                    ChangeLocalLibrary(() => _services.RemoveWarehousePath(capPath));
                 };
                 _warehousePathsPanel.Children.Add(row);
             }
@@ -7720,6 +7825,7 @@ namespace KomaComic.Windows
             };
 
             overlay.Children.Add(_readerViewport);
+            BuildDiscussion(overlay);
             _readerTranslationStatus = new TextBlock
             {
                 HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
@@ -8038,7 +8144,11 @@ namespace KomaComic.Windows
             _chkApplyGlobal = UiTheme.MakeToggle(false);
             DockPanel.SetDock(_chkApplyGlobal, Dock.Right);
             globRow.Children.Add(_chkApplyGlobal);
-            _chkApplyGlobal.Click += delegate (object s, RoutedEventArgs e) { _services.ReaderDefaults.ApplyGlobal = _chkApplyGlobal.IsChecked == true; _services.SaveState(); };
+            _chkApplyGlobal.Click += delegate {
+                _services.SetGlobalReading(_chkApplyGlobal.IsChecked == true, GetActiveReaderProfile());
+                SyncReaderDrawerState();
+                RenderCurrentReaderPagesAsync();
+            };
             globRow.Children.Add(new TextBlock { Text = "阅读模式设置全部生效", Foreground = Brushes.White, FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center });
             c2s.Children.Add(globRow);
             c2.Child = c2s;
@@ -8258,7 +8368,7 @@ namespace KomaComic.Windows
 
         private void UpdateActiveReaderProfile(Action<ReaderPrefModel> mutate)
         {
-            mutate(_services.ReaderDefaults);
+            if (_services.ReaderDefaults.ApplyGlobal || _readerComic == null) mutate(_services.ReaderDefaults);
             if (_readerComic != null)
             {
                 ReaderPrefModel per = null;
@@ -8267,10 +8377,7 @@ namespace KomaComic.Windows
                     per = _services.ReaderDefaults.Clone();
                     _services.ComicPrefs[_readerComic.Uid] = per;
                 }
-                else
-                {
-                    mutate(per);
-                }
+                mutate(per);
             }
             _services.SaveState();
             SyncReaderDrawerState();
@@ -8287,13 +8394,27 @@ namespace KomaComic.Windows
             }
         }
 
+        private int ReaderDecodeWidth()
+        {
+            var profile = GetActiveReaderProfile();
+            if (profile.Quality == "ultra") return 0;
+            double width = _readerViewport.ActualWidth;
+            if (width < 1) width = Math.Max(960, Width);
+            width *= VisualTreeHelper.GetDpi(this).DpiScaleX;
+            if (profile.Mode != "scroll" && profile.Spread == "double") width *= 0.65;
+            if (profile.Mode != "scroll" && profile.Spread == "split") width *= 2;
+            return profile.Quality == "smooth" ? Math.Max(640, Math.Min(1080, (int)(width * 0.7))) :
+                Math.Max(1152, Math.Min(2048, (int)(width * 1.2)));
+        }
+
         private string GetReaderCacheKey(PageImageModel page, int pageIdx)
         {
             if (page == null) return "";
-            if (page.IsLocal) return "local::" + page.LocalComicId + "::" + page.LocalPageIndex;
+            string variant = "width=" + ReaderDecodeWidth() + "|trim=" + GetActiveReaderProfile().TrimMargins + "::";
+            if (page.IsLocal) return variant + "local::" + page.LocalComicId + "::" + page.LocalPageIndex;
             string chId = (_readerChapterIdx >= 0 && _readerChapterIdx < _readerChapters.Count) ? _readerChapters[_readerChapterIdx].Id : "";
             string uid = _readerComic != null ? _readerComic.Uid : "";
-            return "online::" + uid + "::" + chId + "::" + pageIdx + "::" + (page.Url ?? "");
+            return variant + "online::" + uid + "::" + chId + "::" + pageIdx + "::" + (page.Url ?? "");
         }
 
         private BitmapImage TryGetCachedReaderBitmap(string key)
@@ -8344,7 +8465,7 @@ namespace KomaComic.Windows
             return cropped;
         }
 
-        private void OpenLocalComicInReader(ComicCardModel card)
+        private async void OpenLocalComicInReader(ComicCardModel card)
         {
             ResetReaderScroll();
             _readerPageReady = false;
@@ -8353,6 +8474,8 @@ namespace KomaComic.Windows
             PushHistory(card);
             _readerOpen = true;
             _readerIsLocal = true;
+            _supportsComments = false;
+            CloseDiscussion();
             _readerComic = card;
             _readerChapters = new List<ChapterItem> { new ChapterItem { Id = "local", Title = "全本 (" + card.SubTitle + ")" } };
             _readerChapterIdx = 0;
@@ -8370,9 +8493,25 @@ namespace KomaComic.Windows
             ClearReaderPageMemoryCache();
             _chromeVisible = false;
 
-            int count = _services.GetLocalPageCount(card.Id);
             CancelReaderTranslation();
             _readerPages = new List<PageImageModel>();
+            int request = _readerChapterRequest;
+            _readerOverlay.Visibility = Visibility.Visible;
+            ShowReaderMessage("正在打开漫画…", null);
+            int count;
+            try
+            {
+                count = await Task.Run(() => _services.GetLocalPageCount(card.Id));
+                if (count == 0) throw new IOException("没有找到可读页面");
+            }
+            catch (Exception error)
+            {
+                if (_readerOpen && request == _readerChapterRequest)
+                    ShowReaderMessage("打开失败：" + error.Message, delegate { OpenLocalComicInReader(card); });
+                return;
+            }
+            if (!_readerOpen || request != _readerChapterRequest) return;
+            _readerLoadingBox.Visibility = Visibility.Collapsed;
             for (int i = 0; i < count; i++)
             {
                 _readerPages.Add(new PageImageModel { IsLocal = true, LocalComicId = card.Id, LocalPageIndex = i });
@@ -8416,6 +8555,7 @@ namespace KomaComic.Windows
         {
             _readerOpen = true;
             _readerIsLocal = false;
+            _supportsComments = false;
             _readerComic = card;
             _readerChapters = chapters;
             _readerChapterIdx = chIdx;
@@ -8456,6 +8596,8 @@ namespace KomaComic.Windows
             int request = ++_readerChapterRequest;
             ++_readerRenderRequest;
             _readerChapterIdx = chIdx;
+            _supportsComments = false;
+            CloseDiscussion();
             CancelReaderTranslation();
             _readerPages = new List<PageImageModel>();
             _widePageFlags.Clear();
@@ -8489,6 +8631,14 @@ namespace KomaComic.Windows
                 _readerLoadingBox.Visibility = Visibility.Collapsed;
                 PushHistory(comic);
                 RenderCurrentReaderPagesAsync();
+                bool comments = false;
+                try { comments = await _jsRunner.SupportsChapterComments(src); }
+                catch (Exception err) { System.Diagnostics.Debug.WriteLine(err.Message); }
+                if (_readerOpen && request == _readerChapterRequest)
+                {
+                    _supportsComments = comments;
+                    SyncReaderDrawerState();
+                }
             }
             catch (Exception ex)
             {
@@ -8752,6 +8902,9 @@ namespace KomaComic.Windows
             _chkTrimMargins.IsChecked = prof.TrimMargins;
             _chkDoubleZoom.IsChecked = prof.DoubleTapZoom;
             _chkShowComment.IsChecked = prof.ShowCommentPage;
+            _chkShowComment.IsEnabled = !_readerIsLocal && _supportsComments;
+            _chkShowComment.ToolTip = _chkShowComment.IsEnabled ? "到达本话末尾后可查看评论" : "当前作品没有单话评论接口";
+            UpdateCommentButton();
             _chkShowPageNum.IsChecked = prof.ShowPageNumber;
             _chkWheelTurn.IsChecked = prof.WheelPageTurn;
             _chkSplitAll.IsChecked = prof.SplitAllPages;
@@ -8985,14 +9138,11 @@ namespace KomaComic.Windows
             _pendingAnimDir = 0;
 
             _readerSingleImg.Tag = _readerLeftImg.Tag = _readerRightImg.Tag = null;
+            _openDiscussion.Visibility = Visibility.Collapsed;
             ReaderPrefModel prof = GetActiveReaderProfile();
             int total = _readerPages.Count;
             SetReaderPageLabel(_readerPageIdx);
 
-            Thickness trimPad = prof.TrimMargins ? new Thickness(-14) : new Thickness(0);
-            _readerSingleImg.Margin = trimPad;
-            _readerLeftImg.Margin = trimPad;
-            _readerRightImg.Margin = trimPad;
             if (_readerSpreadGapCol != null) _readerSpreadGapCol.Width = new GridLength(prof.SpreadGap ? 6 : 0);
 
             if (total == 0)
@@ -9056,6 +9206,7 @@ namespace KomaComic.Windows
                     StartReadingClock();
                 }
                 _readerSingleImg.Tag = new ReaderImageState { Original = bmp, PageIndex = cur };
+                UpdateCommentButton();
                 SaveReaderProgress();
                 QueueVisibleTranslation();
                 PlayPageTurnAnimation(animDir, prof.PageTurnAnim);
@@ -9139,10 +9290,12 @@ namespace KomaComic.Windows
         {
             try
             {
+                int decodeWidth = ReaderDecodeWidth();
+                bool trim = GetActiveReaderProfile().TrimMargins;
                 BitmapImage bitmap = null;
                 if (page.IsLocal)
                 {
-                    bitmap = await _services.LoadLocalPageBitmapAsync(page.LocalComicId, page.LocalPageIndex, 0);
+                    bitmap = await _services.LoadLocalReaderImage(page.LocalComicId, page.LocalPageIndex, decodeWidth, trim);
                 }
                 else
                 {
@@ -9151,14 +9304,14 @@ namespace KomaComic.Windows
                         (pageUri.AbsolutePath.EndsWith(".webp", StringComparison.OrdinalIgnoreCase) ||
                          pageUri.AbsolutePath.EndsWith(".avif", StringComparison.OrdinalIgnoreCase));
                     if (!page.UseSourceLoader && !browserFormat)
-                        bitmap = await _services.LoadComicImageAsync(page.Url, page.Headers, 0);
+                        bitmap = await _services.LoadComicImageAsync(page.Url, page.Headers, decodeWidth, trim);
                     if (bitmap == null && ReferenceEquals(pages, _readerPages) && _readerOpen)
                     {
                         ComicCardModel comic = _readerComic;
                         ChapterItem chapter = _readerChapters[_readerChapterIdx];
                         SourceItem source = _services.Sources.Find(item => item.Key == comic.SourceKey);
                         string cacheKey = JsonUtil.CreateSerializer().Serialize(new object[] { comic.Uid, chapter.Id, pageIdx, page.Url, page.Headers });
-                        bitmap = await _services.LoadSourcePageBitmapAsync(cacheKey,
+                        bitmap = await _services.LoadSourcePageBitmapAsync(cacheKey, decodeWidth, trim,
                             () => _jsRunner.LoadPageBytesAsync(source, comic.Id, chapter.Id, page));
                     }
                 }
@@ -9233,6 +9386,7 @@ namespace KomaComic.Windows
             }
             target.Tag = new ReaderImageState { Original = bitmap, PageIndex = pageIdx };
             if (pageIdx == _readerPageIdx) SaveReaderProgress();
+            UpdateCommentButton();
             QueueVisibleTranslation();
             if (detectWide && bitmap.PixelWidth > bitmap.PixelHeight * 1.15 && !_widePageFlags.ContainsKey(pageIdx))
             {
@@ -9351,6 +9505,7 @@ namespace KomaComic.Windows
             ReaderPrefModel prof = GetActiveReaderProfile();
             int total = _readerPages.Count;
             if (total == 0) return;
+            if (delta > 0 && (prof.Spread != "split" || !_currentPageIsSplit || _splitHalf == 1 || prof.Mode == "scroll") && TryDiscussionAtEnd()) return;
             if (prof.Mode == "scroll")
             {
                 _readerScrollViewer.ScrollToVerticalOffset(_readerScrollViewer.VerticalOffset + delta * _readerViewport.ActualHeight * 0.8);
@@ -9478,6 +9633,7 @@ namespace KomaComic.Windows
             StopReadingClock();
             _readerPageReady = false;
             _readerOpen = false;
+            CloseDiscussion();
             _readerTranslationEnabled = false;
             CancelReaderTranslation();
             _readerTranslationEpoch++;
@@ -9524,6 +9680,11 @@ namespace KomaComic.Windows
         private void OnMainPreviewKeyDown(object sender, KeyEventArgs e)
         {
             if (!_readerOpen) return;
+            if (_discussion.Visibility == Visibility.Visible)
+            {
+                if (e.Key == Key.Escape) { CloseDiscussion(); e.Handled = true; }
+                return;
+            }
             ReaderPrefModel prof = GetActiveReaderProfile();
             if (e.Key == Key.Escape)
             {

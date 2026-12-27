@@ -649,6 +649,25 @@
         return result;
     }
 
+    window.__supportsChapterComments = src =>
+        typeof src.comic?.loadChapterComments === "function" ||
+        typeof src.comic?.loadChapterCommentsWithOptions === "function";
+
+    window.__sourceChapterComments = async function (src, id, episode, page = 1) {
+        if (!window.__supportsChapterComments(src)) throw new Error("该源未提供单话评论");
+        const comic = src.comic;
+        const result = typeof comic.loadChapterComments === "function"
+            ? await comic.loadChapterComments(id, episode, page, null)
+            : await comic.loadChapterCommentsWithOptions(id, episode, page, null, null);
+        const rows = Array.isArray(result) ? result : result?.comments;
+        if (!Array.isArray(rows)) throw new Error("评论返回格式无效");
+        const comments = rows.filter(row => row && String(row.content ?? "").trim()).map(row => ({
+            userName: String(row.userName || row.username || "匿名用户"),
+            content: String(row.content).trim(), time: String(row.time || "")
+        }));
+        return { comments, maxPage: Math.max(page, Number(result?.maxPage) || 0) };
+    };
+
     window.__sourceChapterPages = async function (src, id, episode) {
         if (typeof src.comic?.loadEp !== "function") throw new Error("漫画源没有提供章节阅读");
         const result = await src.comic.loadEp(id, episode);

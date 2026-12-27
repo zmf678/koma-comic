@@ -20,10 +20,12 @@ public class Probe extends Instrumentation {
     sb.append(s).append("\n");
   }
   private String mode;
+  private int port;
   @Override
   public void onCreate(Bundle args) {
     super.onCreate(args);
     mode = args.getString("mode", "");
+    port = Integer.parseInt(args.getString("port", "0"));
     start();
   }
   void check(boolean ok, String message) {
@@ -36,19 +38,20 @@ public class Probe extends Instrumentation {
     Bundle result = new Bundle();
     int code = Activity.RESULT_OK;
     try {
-      if (!"seed".equals(mode) && !"verify".equals(mode) && !"fresh".equals(mode))
+      if (!"seed".equals(mode) && !"seed158".equals(mode) && !"verify".equals(mode)
+          && !"fresh".equals(mode))
         throw new IllegalArgumentException("Use an empty emulator and specify mode");
       waitForIdleSync();
-      ArkReaderApp context = (ArkReaderApp)getTargetContext().getApplicationContext();
+      ArkReaderApp context = (ArkReaderApp) getTargetContext().getApplicationContext();
       DatabaseHelper db = context.getDb();
       CoverCache cache = context.getCoverCache();
       int schema = db.getReadableDatabase().getVersion();
       log("database version=" + schema);
-      if ("seed".equals(mode)) {
-        check(schema == 6, "v1.5.7 schema");
+      if ("seed".equals(mode) || "seed158".equals(mode)) {
+        check(schema == ("seed".equals(mode) ? 6 : 7), "upgrade seed schema");
         migration(db, true);
       } else {
-        check(schema == 7, "v1.5.8 schema");
+        check(schema == 7, "v1.6.0 schema");
         if ("verify".equals(mode))
           migration(db, false);
         db.onUpgrade(db.getWritableDatabase(), 6, 7);
@@ -58,6 +61,9 @@ public class Probe extends Instrumentation {
         testSaf(context);
         testFailedRead(context, db);
         testSuccessfulRead(context, db, cache);
+        layoutChecks(context, db, cache);
+        if (port > 0)
+          sharedDav(context, db, cache, port);
       }
       log("ALL PASSED " + mode);
     } catch (Throwable e) {
@@ -86,8 +92,8 @@ public class Probe extends Instrumentation {
       db.addBookmark(
           new Bookmark(0, id, ch.getId(), ch.getTitle(), 6, "upgrade", System.currentTimeMillis()));
       db.replaceWarehouseComics(wid, 1, items);
-      check(db.getBookmarks(id).get(0).getChapterId() != db.getChapters(id).get(1).getId(),
-          "reproduced legacy bookmark mismatch");
+      boolean mismatch = db.getBookmarks(id).get(0).getChapterId() != db.getChapters(id).get(1).getId();
+      check(mismatch == "seed".equals(mode), "seed matches expected bookmark behavior");
       return;
     }
     Comic c = db.getComicBySourceUri(path + "/book");
@@ -346,6 +352,236 @@ public class Probe extends Instrumentation {
         }
       }
     }
+  }
+
+  private static Object field(Object obj, String name) throws Exception {
+    java.lang.reflect.Field f = obj.getClass().getDeclaredField(name);
+    f.setAccessible(true);
+    return f.get(obj);
+  }
+
+  private Activity read(long id, long chapterId, int page) throws Exception {
+    android.content.Intent intent =
+        new android.content.Intent()
+            .setClassName("com.arkreader.comic", "com.arkreader.comic.ui.ComicReaderActivity")
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra("extra_comic_id", id)
+            .putExtra("extra_chapter_id", chapterId)
+            .putExtra("extra_page_index", page);
+    Activity activity = startActivitySync(intent);
+    for (int i = 0; i < 250 && field(activity, "displayedProgress") == null; i++) Thread.sleep(50);
+    if (field(activity, "displayedProgress") == null)
+      throw new AssertionError("No page displayed for " + id);
+    waitForIdleSync();
+    return activity;
+  }
+
+  private void closeReader(Activity activity) throws Exception {
+    runOnMainSync(() -> activity.finish());
+    waitForIdleSync();
+    Thread.sleep(450);
+  }
+
+  private void rotate(Activity activity, boolean landscape) throws Exception {
+    runOnMainSync(()
+                      -> activity.setRequestedOrientation(landscape
+                              ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                              : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT));
+    for (int i = 0;
+         i < 100 && activity.getResources().getConfiguration().orientation != (landscape ? 2 : 1); i++)
+      Thread.sleep(50);
+    Thread.sleep(400);
+    waitForIdleSync();
+  }
+
+  private void click(Activity screen, String id) throws Exception {
+    int res = screen.getResources().getIdentifier(id, "id", screen.getPackageName());
+    if (res == 0 || screen.findViewById(res) == null)
+      throw new AssertionError("No control: " + id);
+    runOnMainSync(() -> screen.findViewById(res).performClick());
+    waitForIdleSync();
+  }
+
+  private void layoutChecks(ArkReaderApp context, DatabaseHelper db, CoverCache cache) throws Exception {
+    File dir = new File(context.getFilesDir(), "pages-" + System.nanoTime());
+    dir.mkdirs();
+    File book = new File(dir, "Mixed.cbz");
+    try (
+        java.util.zip.ZipOutputStream zip = new java.util.zip.ZipOutputStream(new FileOutputStream(book))) {
+      for (int i = 0; i < 7; i++) {
+        zip.putNextEntry(new java.util.zip.ZipEntry((i + 1) + ".png"));
+        Bitmap page = Bitmap.createBitmap(i == 4 ? 192 : 64, 96, Bitmap.Config.ARGB_8888);
+        page.eraseColor(i == 1 || i == 3 ? Color.WHITE : Color.rgb(35 + i, 60, 90));
+        page.compress(Bitmap.CompressFormat.PNG, 100, zip);
+        zip.closeEntry();
+      }
+    }
+    long wh = db.upsertWarehouse(new Warehouse(
+        0, "Mixed", Uri.fromFile(dir).toString(), WarehouseType.LOCAL_SAF, "cover", false, 1, "", "", 0L));
+    new LocalScanner(context, db, cache).scanWarehouse(db.getWarehouse(wh), null);
+    long id = db.getComicBySourceUri(Uri.fromFile(book).toString()).getId();
+    Chapter ch = db.getChapters(id).get(0);
+    ReaderConfig prior = db.getReaderConfig(1);
+    int ahead = context.getPrefs().getPagePrefetchCount();
+    context.getPrefs().setPagePrefetchCount(8);
+    db.getWritableDatabase().execSQL(
+        "UPDATE reader_configs SET scroll_mode='VERTICAL', "
+        + "double_page_mode='AUTO_LANDSCAPE',skip_blank_pages=1,first_page_single=0 WHERE id=1");
+    Activity activity = read(id, ch.getId(), 0);
+    try {
+      rotate(activity, false);
+      for (int i = 0; i < 100 && ((List<?>) field(activity, "slots")).size() != 5; i++) Thread.sleep(60);
+      String portrait = field(activity, "slots").toString();
+      log("portrait: " + portrait);
+      check(((List<?>) field(activity, "slots")).size() == 5 && !portrait.contains("rawIndex=1")
+              && !portrait.contains("rawIndex=3"),
+          "blank pages removed while retaining raw page indices");
+      rotate(activity, true);
+      String spread = field(activity, "slots").toString();
+      log("landscape: " + spread);
+      check(spread.contains("leftRaw=0, rightRaw=2") && spread.contains("Single(rawIndex=4)")
+              && spread.contains("leftRaw=5, rightRaw=6"),
+          "vertical auto spread with native wide page and skipped pages");
+      rotate(activity, false);
+      check(((List<?>) field(activity, "slots")).size() == 5, "portrait reverts to single pages");
+      click(activity, "btnReaderSettings");
+      click(activity, "swSkipBlankPages");
+      Thread.sleep(350);
+      check(((List<?>) field(activity, "slots")).size() == 7 && !db.getReaderConfig(1).getSkipBlankPages(),
+          "live drawer switch restores skipped pages and persists");
+      click(activity, "swSkipBlankPages");
+      Thread.sleep(350);
+      check(((List<?>) field(activity, "slots")).size() == 5 && db.getReaderConfig(1).getSkipBlankPages(),
+          "live drawer switch refilters blank pages");
+    } finally {
+      closeReader(activity);
+      db.upsertReaderConfig(prior);
+      context.getPrefs().setPagePrefetchCount(ahead);
+    }
+    Activity again = read(id, ch.getId(), 2);
+    try {
+      check(((List<?>) field(again, "slots")).size() == 7, "turning off blank skip restores all pages");
+    } finally {
+      closeReader(again);
+    }
+  }
+
+  String control(String base, String action) throws Exception {
+    try (BufferedReader input = new BufferedReader(
+             new InputStreamReader(new URL(base + "control/" + action).openStream(), "UTF-8"))) {
+      return input.readLine();
+    }
+  }
+
+  void sharedDav(ArkReaderApp context, DatabaseHelper db, CoverCache cache, int port) throws Exception {
+    String base = "http://127.0.0.1:" + port + "/android/";
+    control(base, "reset");
+    long wid = db.upsertWarehouse(new Warehouse(
+        0, "Shared DAV", base, WarehouseType.WEBDAV, "cover", false, 1, "fixture", "fixture", 0L));
+    Warehouse wh = db.getWarehouse(wid);
+    LocalScanner scan = new LocalScanner(context, db, cache);
+    int count = scan.scanWarehouse(wh, null);
+    log("DAV books=" + count);
+    check(count == 8, "root and nested DAV library");
+    String uri = base + "%E4%B8%93%E8%BE%91%20%2B%20A/";
+    Comic folder = db.getComicBySourceUri(uri);
+    check(folder != null, "encoded Chinese, plus sign and spaces");
+    check(cache.libraryCover(context, db, folder, false).getWidth() == 96, "lazy DAV cover");
+    Chapter first = db.getChapters(folder.getId()).get(0);
+    try (ComicPageSource pages = PageSourceFactory.INSTANCE.open(context, first, wh, cache, 2f)) {
+      check(pages.getPageCount() == 3 && pages.loadPageBitmap(0, 340, 500).getWidth() == 96
+              && pages.loadPageBitmap(1, 340, 500).getWidth() == 64,
+          "DAV natural order");
+    }
+    check("1".equals(control(base, "count/%E4%B8%93%E8%BE%91%20%2B%20A/2.png")),
+        "cover and page share cache");
+    int oldQuality = context.getPrefs().getReaderQuality();
+    context.getPrefs().setReaderQuality(0);
+    Activity quality = read(folder.getId(), first.getId(), 2);
+    try {
+      click(quality, "btnReaderSettings");
+      int previous = Integer.MAX_VALUE;
+      for (String id : new String[] {"btnQualityUltra", "btnQualityHigh", "btnQualitySmooth"}) {
+        click(quality, id);
+        int width = 0;
+        for (int tries = 0; tries < 90; tries++) {
+          Thread.sleep(60);
+          @SuppressWarnings("unchecked")
+          android.util.LruCache<Integer, Bitmap> images =
+              (android.util.LruCache<Integer, Bitmap>) field(quality, "bitmapCache");
+          Bitmap decoded = images.get(2);
+          if (decoded != null) {
+            width = decoded.getWidth();
+            break;
+          }
+        }
+        check(width > 0 && width < previous, id + " decoded width " + width);
+        previous = width;
+      }
+      check("1".equals(control(base, "count/%E4%B8%93%E8%BE%91%20%2B%20A/11.png")),
+          "quality switch reuses original DAV image");
+    } finally {
+      closeReader(quality);
+      context.getPrefs().setReaderQuality(oldQuality);
+    }
+    for (String file : new String[] {"Example.cbz", "Images.epub", "Sample.pdf"}) {
+      Comic comic = db.getComicBySourceUri(base + file);
+      Chapter ch = db.getChapters(comic.getId()).get(0);
+      try (ComicPageSource pages = PageSourceFactory.INSTANCE.open(context, ch, wh, cache, 2f)) {
+        Bitmap decoded = pages.loadPageBitmap(0, 640, 960);
+        check(pages.getPageCount() == (file.endsWith(".cbz") ? 3 : 2) && decoded != null
+                && (file.endsWith(".pdf") ? decoded.getHeight() > decoded.getWidth()
+                                          : decoded.getWidth() == 96),
+            file + " page count and first-page order");
+      }
+      try (ComicPageSource pages = PageSourceFactory.INSTANCE.open(context, ch, wh, cache, 2f)) {
+        check(pages.getPageCount() > 0 && "1".equals(control(base, "count/" + file)),
+            "conditional GET " + file);
+      }
+    }
+    control(base, "partial");
+    check(scan.scanWarehouse(wh, null) == 7 && db.getComicBySourceUri(uri).getUnavailable(),
+        "partial failure marked unavailable");
+    control(base, "new");
+    scan.scanWarehouse(wh, null);
+    try (ComicPageSource pages = PageSourceFactory.INSTANCE.open(context, first, wh, cache, 2f)) {
+      check(db.getComicBySourceUri(uri).getId() == folder.getId()
+              && pages.loadPageBitmap(0, 640, 960).getWidth() == 64,
+          "recovery and ETag invalidation");
+    }
+    int ahead = context.getPrefs().getPagePrefetchCount();
+    context.getPrefs().setPagePrefetchCount(0);
+    try {
+      for (int n : new int[] {399, 401}) {
+        Comic comic = db.getComicBySourceUri(base + "Long" + n + "/");
+        long start = android.os.SystemClock.elapsedRealtime();
+        Activity activity = read(comic.getId(), db.getChapters(comic.getId()).get(0).getId(), 0);
+        try {
+          long elapsed = android.os.SystemClock.elapsedRealtime() - start;
+          Thread.sleep(550);
+          int gets = Integer.parseInt(control(base, "count/Long" + n + "/"));
+          check(gets > 0 && gets < 10, n + " pages, first view " + gets + " GET, " + elapsed + "ms");
+        } finally {
+          closeReader(activity);
+        }
+      }
+    } finally {
+      context.getPrefs().setPagePrefetchCount(ahead);
+    }
+    long before = db.getWarehouse(wid).getLastScannedAt();
+    Activity form = startActivitySync(new android.content.Intent()
+        .setClassName("com.arkreader.comic", "com.arkreader.comic.ui.WebDavConfigActivity")
+        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        .putExtra("extra_warehouse_id", wid));
+    check(((android.widget.EditText)form.findViewById(form.getResources().getIdentifier(
+        "etUrl", "id", form.getPackageName()))).getText().toString().equals(base), "WebDAV form reloads saved URL");
+    click(form, "btnTest");
+    for (int i=0; i<120 && !form.findViewById(form.getResources().getIdentifier(
+        "btnTest", "id", form.getPackageName())).isEnabled(); ++i) Thread.sleep(100);
+    click(form, "btnSave");
+    for (int i=0; i<200 && !form.isFinishing(); ++i) Thread.sleep(100);
+    check(form.isFinishing() && db.getWarehouse(wid).getLastScannedAt()>before &&
+          db.getComicBySourceUri(uri).getId()==folder.getId(), "WebDAV save and scan button refreshes original book");
   }
 
   void testDav(Context context, DatabaseHelper db, CoverCache cache) throws Exception {

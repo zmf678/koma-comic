@@ -23,9 +23,23 @@ object SpreadSlotBuilder {
         firstPageSingle: Boolean,
         mergeRightToLeft: Boolean,
         isWidePage: (Int) -> Boolean = { false },
-        splitAllPages: Boolean = false
+        splitAllPages: Boolean = false,
+        skipped: Set<Int> = emptySet()
     ): List<PageSlot> {
         if (pageCount <= 0) return emptyList()
+        // Keep bookmarks and progress in the file's original coordinate system.
+        if (skipped.isNotEmpty()) {
+            val raw = (0 until pageCount).filterNot { it in skipped }
+            if (raw.isEmpty()) return listOf(PageSlot.Single(0))
+            return buildSlots(raw.size, effectiveMode, firstPageSingle, mergeRightToLeft,
+                { isWidePage(raw[it]) }, splitAllPages).map { slot ->
+                when (slot) {
+                    is PageSlot.Single -> PageSlot.Single(raw[slot.rawIndex])
+                    is PageSlot.SplitHalf -> PageSlot.SplitHalf(raw[slot.rawIndex], slot.leftHalf)
+                    is PageSlot.Merged -> PageSlot.Merged(raw[slot.leftRaw], slot.rightRaw?.let { raw[it] })
+                }
+            }
+        }
         return when (effectiveMode) {
             DoublePageMode.NORMAL, DoublePageMode.AUTO_LANDSCAPE -> {
                 (0 until pageCount).map { PageSlot.Single(it) }

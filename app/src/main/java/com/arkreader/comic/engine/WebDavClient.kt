@@ -20,7 +20,8 @@ data class WebDavEntry(
     val href: String,
     val name: String,
     val isCollection: Boolean,
-    val contentLength: Long = 0
+    val contentLength: Long = 0,
+    val version: String = ""
 )
 
 class WebDavClient(
@@ -29,6 +30,7 @@ class WebDavClient(
     private val password: String = ""
 ) {
     companion object {
+        private val transferLocks = Array(32) { Any() }
         private val http = OkHttpClient.Builder()
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
@@ -68,7 +70,7 @@ class WebDavClient(
     fun listDirectory(dirUrl: String): List<WebDavEntry> {
         val parsed = dirUrl.toHttpUrl()
         val url = if (parsed.encodedPath.endsWith("/")) parsed else parsed.newBuilder().addPathSegment("").build()
-        val body = """<?xml version="1.0" encoding="utf-8"?><D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/><D:getcontentlength/><D:displayname/></D:prop></D:propfind>"""
+        val body = """<?xml version="1.0" encoding="utf-8"?><D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/><D:getcontentlength/><D:displayname/><D:getetag/><D:getlastmodified/></D:prop></D:propfind>"""
         val request = Request.Builder().url(url).header("Depth", "1")
             .method("PROPFIND", body.toRequestBody("application/xml; charset=utf-8".toMediaType())).build()
         return execute(request) { response ->
@@ -79,6 +81,11 @@ class WebDavClient(
     fun downloadToFile(fileUrl: String, target: File) = download(fileUrl, target, false)
 
     fun download(fileUrl: String, target: File, revalidate: Boolean) {
+        val lock = transferLocks[target.name.hashCode() and 31]
+        synchronized(lock) { downloadLocked(fileUrl, target, revalidate) }
+    }
+
+    private fun downloadLocked(fileUrl: String, target: File, revalidate: Boolean) {
         val builder = Request.Builder().url(fileUrl)
         val tagFile = File(target.path + ".etag")
         val cached = revalidate && target.length() > 0 && tagFile.isFile &&
@@ -116,6 +123,8 @@ class WebDavClient(
         var currentDisplay = ""
         var currentLen = 0L
         var currentCollection = false
+        var currentETag = ""
+        var modified = ""
         var currentTag = ""
 
         val reqPath = requestUrl.toString().toHttpUrl().pathSegments.dropLastWhile { it.isEmpty() }
@@ -132,6 +141,8 @@ class WebDavClient(
                         currentHref = ""
                         currentDisplay = ""
                         currentLen = 0L
+                        currentETag = ""
+                        modified = ""
                         currentCollection = false
                     } else if (inResponse && tag == "collection") {
                         currentCollection = true
@@ -142,7 +153,9 @@ class WebDavClient(
                         val txt = parser.text?.trim().orEmpty()
                         if (txt.isNotEmpty()) {
                             when (currentTag) {
-                                "href" -> currentHref = txt
+                                "href" -> if (currentHref.isEmpty()) currentHref = txt
+                                "getetag" -> currentETag = txt
+                                "getlastmodified" -> modified = txt
                                 "displayname" -> currentDisplay = txt
                                 "getcontentlength" -> currentLen = txt.toLongOrNull() ?: 0L
                             }
@@ -153,7 +166,7 @@ class WebDavClient(
                     val tag = parser.name.substringAfter(':').lowercase()
                     if (tag == "response" && inResponse) {
                         inResponse = false
-                        val resolved = URL(requestUrl, currentHref)
+                        val resolved = URL(requestUrl, currentHref.replace(" ", "%20"))
                         val normalized = resolved.toString().toHttpUrl()
                         val path = normalized.pathSegments.dropLastWhile { it.isEmpty() }
                         if (path != reqPath && sameServer(normalized)) {
@@ -161,12 +174,16 @@ class WebDavClient(
                                 path.lastOrNull().orEmpty()
                             }
                             if (rawName.isNotBlank()) {
+                                val folder = currentCollection || normalized.encodedPath.endsWith("/")
+                                val canonical = if (folder && !normalized.encodedPath.endsWith("/"))
+                                    normalized.newBuilder().addPathSegment("").build() else normalized
                                 entries.add(
                                     WebDavEntry(
-                                        href = resolved.toString(),
+                                        href = canonical.toString(),
                                         name = rawName.trimEnd('/'),
-                                        isCollection = currentCollection || currentHref.endsWith("/"),
-                                        contentLength = currentLen
+                                        isCollection = folder,
+                                        contentLength = currentLen,
+                                        version = currentETag.ifBlank { modified }
                                     )
                                 )
                             }

@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Version = "1.5.8",
+    [string]$Version = "1.6.0",
     [switch]$SkipArchive
 )
 
@@ -160,6 +160,10 @@ Write-Host "==> [4/5] 编译原生 WPF 高清版 KomaComic.exe (Per-Monitor V2 D
 $ExePath = Join-Path $OutAppDir "KomaComic.exe"
 $ProgramCs = Join-Path $ScriptDir "Program.cs"
 
+$WinMeta = Join-Path $env:SystemRoot "System32\WinMetadata"
+$Gac = Join-Path $env:SystemRoot "Microsoft.NET\assembly\GAC_MSIL"
+$RuntimeFacade = (Get-Item "$Gac\System.Runtime\*\System.Runtime.dll" | Select-Object -First 1).FullName
+$InteropFacade = (Get-Item "$Gac\System.Runtime.InteropServices.WindowsRuntime\*\System.Runtime.InteropServices.WindowsRuntime.dll" | Select-Object -First 1).FullName
 $cscArgs = @(
     "/nologo",
     "/target:winexe",
@@ -172,6 +176,13 @@ $cscArgs = @(
     "/out:$ExePath",
     "/r:System.dll",
     "/r:System.Core.dll",
+    "/r:System.Xml.dll",
+    "/r:System.Xml.Linq.dll",
+    "/r:$RuntimeFacade",
+    "/r:$InteropFacade",
+    "/r:$WinMeta\Windows.Data.winmd",
+    "/r:$WinMeta\Windows.Storage.winmd",
+    "/r:$WinMeta\Windows.Foundation.winmd",
     "/r:System.Security.dll",
     "/r:System.Drawing.dll",
     "/r:System.Windows.Forms.dll",
@@ -186,6 +197,9 @@ $cscArgs = @(
     "/r:$($CoreDll.FullName)",
     "/r:$($WinFormsDll.FullName)",
     $ProgramCs,
+    (Join-Path $ScriptDir "ComicFiles.cs"),
+    (Join-Path $ScriptDir "DavLibrary.cs"),
+    (Join-Path $ScriptDir "ChapterComments.cs"),
     (Join-Path $ScriptDir "LiquidGlass.cs"),
     (Join-Path $ScriptDir "DirectMangaTranslation.cs"),
     (Join-Path $ScriptDir "LightBalloonFinder.cs"),

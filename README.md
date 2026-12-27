@@ -25,17 +25,24 @@
 
 ### 2. 多来源本地/云端仓库与格式支持
 - **本地目录 (SAF)**：通过 Android Storage Access Framework (`OpenDocumentTree`) 持久化授权访问内置存储与 SD 卡目录，支持自定义封面文件名、在相册屏蔽扫描 (`.nomedia`)。
-- **WebDAV 网盘仓库**：Android 支持 Basic 认证、远程扫描与阅读。Windows 当前支持保存配置和测试连接。
+- **WebDAV 网盘仓库**。在设置中打开仓库管理，填写最终的 HTTP 或 HTTPS 目录地址和账号，测试成功后选择「保存并扫描」。Windows 和 Android 都会在书架展示远端作品，支持带 Basic 认证的图片、压缩包与 PDF。两端均为只读访问，建议使用 HTTPS。
 - **书库与续读**：Android 重扫遇到暂时无法读取的书时保留原有记录。恢复文件或网络后可重新扫描。Windows 连续滚动会保存页码与页内位置。
 - **多格式解析引擎**：
   - 图片文件夹 (`jpg` / `jpeg` / `png` / `webp` / `bmp` / `gif`)
-  - 压缩包漫画 (`ZIP` / `CBZ` / `EPUB`)
-  - PDF 漫画（基于 Android 原生 `PdfRenderer`，支持缩放倍率调节）
+  - 压缩包漫画（ZIP、CBZ）和图片型 EPUB。优先按 OPF spine 的顺序读取 XHTML 或 SVG 引用的图片。
+  - PDF 漫画（Android 使用 PdfRenderer，Windows 使用系统 PDF 渲染接口）。
+
+### WebDAV 使用说明
+
+- Android 可以添加多个仓库，一级目录下的子目录按章节显示。Windows 同时连接一个 WebDAV 仓库，每个图片目录按独立作品显示，标题包含上级目录。两端都可扫描根目录图片以及最多八层子目录。
+- 远端图片按需获取，封面与正文优先复用同一版本。压缩包和 PDF 需要下载到本地缓存后阅读。大文件的封面可能需要打开作品后才显示。文件更新后请重新扫描，连接异常时保留已有索引和进度。服务器应支持 PROPFIND 和 GET，使用同一协议、主机和端口。请直接配置最终地址。
+- Windows 的 WebDAV 密码使用当前 Windows 账户保护。把便携目录迁移到另一账户或设备时，请重新输入密码。断开连接会移除旧仓库的书架索引，保留阅读记录。双端分别保存阅读进度，暂未提供跨设备同步。
 
 ### 3. 沉浸式平板阅读器与悬浮胶囊 UI
 - **全屏沉浸与透明状态栏**：阅读时彻底隐藏系统状态栏与导航栏，点击屏幕中央呼出菜单时才以透明状态栏渐变浮层显示系统时间与章节标题，最大化阅读视野。
 - **悬浮圆角胶囊菜单 + 跨页匹配胶囊**：采用居中半透明暗色圆角胶囊控制栏（含进度条、上/下一章切换、阅读设置、书签与章节目录）以及右上方 **「更改跨页匹配」** 悬浮按键。
-- **竖屏单页 / 横屏自动双页 (`AUTO_LANDSCAPE`)**：竖屏自动单页、横屏自动双页并排拼接并保留当前进度；支持预检测原生跨页宽图，避免已合图二次拼接。
+- **Android 自动双页**。连续滚动和水平翻页都支持竖屏单页、横屏双页。阅读时识别宽图，原生跨页独立显示。阅读器内可以切换跳过空白页，原始文件和书签页码保持不变。
+- **Windows 阅读设置**。三档画质按视口改变解码尺寸，去白边按图像内容裁剪。当在线漫画源提供单话评论接口时，可启用「展示单话评论页」，在章末查看、翻页和重试。
 - **高度可定制阅读配置**：垂直连续滚动、水平从左到右 (LTR)、水平从右到左 (RTL / 日漫)、多种点击翻页区、音量键翻页、智能白边裁剪、空白页跳过、背景色及自定义分页参数。
 
 ### 4. 漫画翻译与外观
@@ -87,7 +94,7 @@ koma-comic/
 ### Windows 原生桌面版
 
 #### 环境要求
-- Windows 10 / 11 (x64)，内置 .NET Framework 4.x 与 Microsoft Edge WebView2 运行时
+- Windows 10 / 11 (x64)，.NET Framework 4.8、系统 WinMetadata 和 Microsoft Edge WebView2 运行时
 - 构建时需要 Python 3 和 Pillow 生成图标。
 
 #### 一键构建便携版
@@ -97,7 +104,7 @@ powershell -ExecutionPolicy Bypass -File windows/build-windows.ps1
 gradle assembleWindows
 ```
 输出目录：`build/windows/KomaComic-windows-x64/KomaComic.exe`  
-发布压缩包：`build/release/KomaComic-v1.5.8-windows-x64.zip`
+发布压缩包：`build/release/KomaComic-v1.6.0-windows-x64.zip`
 
 打包与运行目录分离。Windows 打包脚本会保留便携版的 `data`，并将其排除在发布包之外。长期使用请解压到 `build` 之外的独立目录，以便安全清理构建产物。
 
