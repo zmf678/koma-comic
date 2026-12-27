@@ -25,7 +25,8 @@
 
 ### 2. Multi-Source Local / WebDAV Libraries & Formats
 - **Local Directories (SAF)**: Persistent Storage Access Framework (`OpenDocumentTree`) permissions for internal storage and SD cards, with optional `.nomedia` creation and custom cover filenames.
-- **WebDAV Libraries**: Built-in lightweight WebDAV client (Basic Auth and connection testing) to scan and stream remote comic folders, archives, and PDFs.
+- **WebDAV libraries** support Basic authentication, scanning and reading on Android. Windows currently supports saving credentials and testing the connection.
+- Android keeps reading records when files are temporarily unavailable. Rescan after connectivity or file access returns. Windows restores both the page and the position within it in continuous scrolling mode.
 - **Supported Formats**:
   - Online comic source streams (`ComicFormat.ONLINE`)
   - Local / remote image folders (`jpg` / `jpeg` / `png` / `webp` / `bmp` / `gif`)
@@ -88,6 +89,7 @@ koma-comic/
 
 #### Prerequisites
 - Windows 10 / 11 (x64) with built-in .NET Framework 4.x and Microsoft Edge WebView2 Runtime
+- Building the icon requires Python 3 and Pillow.
 
 #### Build Steps
 ```powershell
@@ -96,7 +98,9 @@ powershell -ExecutionPolicy Bypass -File windows/build-windows.ps1
 gradle assembleWindows
 ```
 Portable output: `build/windows/KomaComic-windows-x64/KomaComic.exe`  
-Release archive: `build/release/KomaComic-v1.5.7-windows-x64.zip`
+Release archive: `build/release/KomaComic-v1.5.8-windows-x64.zip`
+
+The Windows build script stages the distribution separately and preserves existing portable data. Extract the ZIP outside the build directory for daily use so that cleaning build outputs will leave your reading history intact.
 
 ---
 

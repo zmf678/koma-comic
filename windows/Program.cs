@@ -91,7 +91,7 @@ namespace KomaComic.Windows
 
     internal static class Program
     {
-        internal const string AppVersion = "1.5.7";
+        internal const string AppVersion = "1.5.8";
         internal const string GithubRepoSlug = "zmf678/koma-comic";
 
         [STAThread]
@@ -877,6 +877,7 @@ namespace KomaComic.Windows
         public bool SpreadGap { get; set; }
         public int LastChapterIdx { get; set; }
         public int LastPage { get; set; }
+        public int ScrollOffsetPermille { get; set; }
 
         public ReaderPrefModel()
         {
@@ -906,6 +907,7 @@ namespace KomaComic.Windows
             m.SpreadGap = SpreadGap;
             m.LastChapterIdx = LastChapterIdx;
             m.LastPage = LastPage;
+            m.ScrollOffsetPermille = ScrollOffsetPermille;
             return m;
         }
     }
@@ -1003,6 +1005,9 @@ namespace KomaComic.Windows
         private readonly object _veneraLock = new object();
         private readonly object _cookieLock = new object();
         private readonly object _warehouseLock = new object();
+        // One immutable directory/ZIP index per open book. Rebuild on reopen or rescan.
+        private string _indexedBookId;
+        private List<string> _indexedEntries;
 
         private Dictionary<string, object> _veneraStorage = new Dictionary<string, object>();
         private List<CookieEntry> _cookies = new List<CookieEntry>();
@@ -1771,9 +1776,14 @@ namespace KomaComic.Windows
             return await Task.Run<BitmapImage>(delegate ()
             {
                 LocalComicRecord rec = null;
-                lock (_warehouseLock) { _localComicsById.TryGetValue(localComicId, out rec); }
+                List<string> entries;
+                lock (_warehouseLock)
+                {
+                    _localComicsById.TryGetValue(localComicId, out rec);
+                    entries = localComicId == _indexedBookId ? _indexedEntries : null;
+                }
                 if (rec == null) return null;
-                List<string> entries = GetLocalPageEntries(rec);
+                if (entries == null) entries = GetLocalPageEntries(rec);
                 if (pageIndex < 0 || pageIndex >= entries.Count) return null;
 
                 byte[] bytes = null;
@@ -1809,7 +1819,9 @@ namespace KomaComic.Windows
                 LocalComicRecord rec = null;
                 if (_localComicsById.TryGetValue(localComicId, out rec))
                 {
-                    return GetLocalPageEntries(rec).Count;
+                    _indexedEntries = GetLocalPageEntries(rec);
+                    _indexedBookId = localComicId;
+                    return _indexedEntries.Count;
                 }
             }
             return 0;
@@ -1917,6 +1929,8 @@ namespace KomaComic.Windows
 
         private void RescanLocalLibraryLocked()
         {
+            _indexedEntries = null;
+            _indexedBookId = null;
             _localComicsById.Clear();
             foreach (string root in WarehousePaths)
             {
@@ -2370,7 +2384,8 @@ namespace KomaComic.Windows
                 SplitAllPages = JsonUtil.GetBool(d, "splitAllPages", false),
                 SpreadGap = JsonUtil.GetBool(d, "spreadGap", true),
                 LastChapterIdx = JsonUtil.GetInt(d, "lastChapterIdx", 0),
-                LastPage = JsonUtil.GetInt(d, "lastPage", 0)
+                LastPage = JsonUtil.GetInt(d, "lastPage", 0),
+                ScrollOffsetPermille = Math.Max(0, Math.Min(999, JsonUtil.GetInt(d, "scrollOffsetPermille", 0)))
             };
         }
 
@@ -2384,7 +2399,8 @@ namespace KomaComic.Windows
                 { "applyGlobal", p.ApplyGlobal }, { "wheelPageTurn", p.WheelPageTurn },
                 { "pageTurnAnim", p.PageTurnAnim ?? "slide" }, { "prefetchPages", p.PrefetchPages },
                 { "splitAllPages", p.SplitAllPages }, { "spreadGap", p.SpreadGap },
-                { "lastChapterIdx", p.LastChapterIdx }, { "lastPage", p.LastPage }
+                { "lastChapterIdx", p.LastChapterIdx }, { "lastPage", p.LastPage },
+                { "scrollOffsetPermille", p.ScrollOffsetPermille }
             };
         }
 
@@ -3688,6 +3704,7 @@ namespace KomaComic.Windows
         private readonly object _readerCacheLock = new object();
         private readonly SemaphoreSlim _prefetchSemaphore = new SemaphoreSlim(2, 2);
         private const int MaxReaderMemoryCachePages = 24;
+        private const long MaxReaderCacheBytes = 128L * 1024 * 1024;
         private bool _isFullscreen;
         private WindowState _prevWinState = WindowState.Normal;
         private WindowStyle _prevWinStyle = WindowStyle.SingleBorderWindow;
@@ -3731,6 +3748,7 @@ namespace KomaComic.Windows
             Loaded += OnMainWindowLoaded;
             Closing += delegate (object s, System.ComponentModel.CancelEventArgs e)
             {
+                FlushReaderProgress();
                 StopReadingClock();
                 _services.SaveState();
                 _jsRunner.Dispose();
@@ -5511,7 +5529,7 @@ namespace KomaComic.Windows
             return true;
         }
 
-        private async void OpenRepoSubscribeDialog(Window owner, Action onUpdated)
+        private void OpenRepoSubscribeDialog(Window owner, Action onUpdated)
         {
             Window dlg = CreateStyledDialog("订阅 Venera 源仓库 (index.json)", 640, 520);
             dlg.Owner = owner;
@@ -6433,7 +6451,7 @@ namespace KomaComic.Windows
             _webdavStatusText.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextMuted");
             DockPanel.SetDock(_webdavStatusText, Dock.Right);
             dcHeader.Children.Add(_webdavStatusText);
-            dcHeader.Children.Add(new TextBlock { Text = "WebDAV 云端仓库", FontSize = 15, FontWeight = FontWeights.Bold });
+            dcHeader.Children.Add(new TextBlock { Text = "WebDAV 云端仓库（仅保存配置与测试连接）", FontSize = 15, FontWeight = FontWeights.Bold });
             dcStack.Children.Add(dcHeader);
 
             dcStack.Children.Add(new TextBlock { Text = "服务器地址 (URL)", FontSize = 12, Margin = new Thickness(0, 0, 0, 4) });
@@ -7641,9 +7659,10 @@ namespace KomaComic.Windows
 
             // Vertical Scroll Mode Canvas
             _readerScrollViewer = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Visibility = Visibility.Collapsed };
-            _readerScrollStack = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, RenderTransformOrigin = new Point(0.5, 0), RenderTransform = _readerZoomTransform };
+            _readerScrollStack = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, LayoutTransform = _readerZoomTransform };
             _readerScrollViewer.Content = _readerScrollStack;
-            _readerScrollViewer.ScrollChanged += delegate { QueueVisibleTranslation(); };
+            _readerScrollViewer.ScrollChanged += OnReaderScrolled;
+            _progressTimer.Tick += delegate { FlushReaderProgress(); };
             _readerViewport.Children.Add(_readerScrollViewer);
 
             // Brightness Dimming Overlay (non-blocking)
@@ -7838,14 +7857,19 @@ namespace KomaComic.Windows
             };
             _readerSeekSlider.ValueChanged += delegate (object s, RoutedPropertyChangedEventArgs<double> e)
             {
-                if (_readerPages.Count == 0) return;
+                if (_settingSeekSlider || _readerPages.Count == 0) return;
                 int target = Math.Max(0, Math.Min(_readerPages.Count - 1, (int)_readerSeekSlider.Value - 1));
                 if (target != _readerPageIdx)
                 {
                     _readerPageIdx = target;
                     _splitHalf = 0;
                     _pendingAnimDir = 0;
-                    RenderCurrentReaderPagesAsync();
+                    _scrollOffset = 0;
+                    if (InScrollMode()) {
+                        SetReaderPageLabel(target);
+                        SeekScrollPage(target, 0);
+                    } else RenderCurrentReaderPagesAsync();
+                    SaveReaderProgress();
                 }
             };
             _readerSeekText = new TextBlock { Foreground = new SolidColorBrush(Color.FromRgb(215, 224, 238)), FontSize = 12.5, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0), Text = "1/1" };
@@ -8296,9 +8320,12 @@ namespace KomaComic.Windows
                 _readerPageCache[key] = bmp;
                 _readerPageCacheOrder.Remove(key);
                 _readerPageCacheOrder.AddLast(key);
-                while (_readerPageCacheOrder.Count > MaxReaderMemoryCachePages)
+                long bytes = _readerPageCache.Values.Sum(b => (long)b.PixelWidth * b.PixelHeight * 4);
+                while (_readerPageCacheOrder.Count > MaxReaderMemoryCachePages || bytes > MaxReaderCacheBytes)
                 {
                     string oldest = _readerPageCacheOrder.First.Value;
+                    BitmapImage expired = _readerPageCache[oldest];
+                    bytes -= (long)expired.PixelWidth * expired.PixelHeight * 4;
                     _readerPageCacheOrder.RemoveFirst();
                     _readerPageCache.Remove(oldest);
                 }
@@ -8319,6 +8346,8 @@ namespace KomaComic.Windows
 
         private void OpenLocalComicInReader(ComicCardModel card)
         {
+            ResetReaderScroll();
+            _readerPageReady = false;
             ++_readerChapterRequest;
             _readerLoadingBox.Visibility = Visibility.Collapsed;
             PushHistory(card);
@@ -8348,7 +8377,8 @@ namespace KomaComic.Windows
             {
                 _readerPages.Add(new PageImageModel { IsLocal = true, LocalComicId = card.Id, LocalPageIndex = i });
             }
-            if (_readerPageIdx >= _readerPages.Count) _readerPageIdx = 0;
+            _readerPageIdx = Math.Max(0, Math.Min(_readerPageIdx, _readerPages.Count - 1));
+            _scrollOffset = saved != null && saved.LastPage == _readerPageIdx ? saved.ScrollOffsetPermille : 0;
 
             _readerOverlay.Visibility = Visibility.Visible;
             SyncReaderFavoriteButton();
@@ -8419,6 +8449,8 @@ namespace KomaComic.Windows
         private async void LoadOnlineChapterAsync(int chIdx, int targetPage)
         {
             if (_readerComic == null || chIdx < 0 || chIdx >= _readerChapters.Count) return;
+            FlushReaderProgress();
+            ResetReaderScroll();
             StopReadingClock();
             _readerPageReady = false;
             int request = ++_readerChapterRequest;
@@ -8451,9 +8483,11 @@ namespace KomaComic.Windows
                 if (pages.Count == 0) throw new InvalidOperationException("该章节暂无可读页面");
                 _readerPages = pages;
                 _readerPageIdx = Math.Max(0, Math.Min(targetPage, pages.Count - 1));
+                ReaderPrefModel saved;
+                if (_services.ComicPrefs.TryGetValue(comic.Uid, out saved) && saved.LastChapterIdx == chIdx && saved.LastPage == _readerPageIdx)
+                    _scrollOffset = saved.ScrollOffsetPermille;
                 _readerLoadingBox.Visibility = Visibility.Collapsed;
                 PushHistory(comic);
-                SaveReaderProgress();
                 RenderCurrentReaderPagesAsync();
             }
             catch (Exception ex)
@@ -8465,7 +8499,7 @@ namespace KomaComic.Windows
 
         private void SaveReaderProgress()
         {
-            if (_readerComic == null) return;
+            if (!_readerOpen || _readerComic == null || _readerPages.Count == 0) return;
             ReaderPrefModel per = null;
             if (!_services.ComicPrefs.TryGetValue(_readerComic.Uid, out per))
             {
@@ -8474,7 +8508,9 @@ namespace KomaComic.Windows
             }
             per.LastChapterIdx = _readerChapterIdx;
             per.LastPage = _readerPageIdx;
-            _services.SaveState();
+            per.ScrollOffsetPermille = InScrollMode() ? _scrollOffset : 0;
+            _progressTimer.Stop();
+            _progressTimer.Start();
         }
 
         private List<int[]> BuildDoublePageSpreads()
@@ -8563,7 +8599,6 @@ namespace KomaComic.Windows
 
             _pendingAnimDir = 0;
             SyncReaderDrawerState();
-            SaveReaderProgress();
             RenderCurrentReaderPagesAsync();
 
             bool curWide = false;
@@ -8952,11 +8987,7 @@ namespace KomaComic.Windows
             _readerSingleImg.Tag = _readerLeftImg.Tag = _readerRightImg.Tag = null;
             ReaderPrefModel prof = GetActiveReaderProfile();
             int total = _readerPages.Count;
-            _readerSeekSlider.Maximum = Math.Max(1, total);
-            _readerSeekSlider.Value = Math.Min(Math.Max(1, _readerPageIdx + 1), Math.Max(1, total));
-            string txt = total > 0 ? string.Format("{0}/{1}", _readerPageIdx + 1, total) : "0/0";
-            _readerSeekText.Text = txt;
-            _readerPageBadgeText.Text = txt;
+            SetReaderPageLabel(_readerPageIdx);
 
             Thickness trimPad = prof.TrimMargins ? new Thickness(-14) : new Thickness(0);
             _readerSingleImg.Margin = trimPad;
@@ -8979,18 +9010,11 @@ namespace KomaComic.Windows
                 ResetReaderPageAnimations();
                 _readerSpreadGrid.Visibility = Visibility.Collapsed;
                 _readerScrollViewer.Visibility = Visibility.Visible;
-                _readerScrollStack.Children.Clear();
-                for (int i = 0; i < total; i++)
-                {
-                    int idx = i;
-                    Image im = new Image { MaxWidth = 980, Stretch = Stretch.Uniform, Margin = new Thickness(0, 0, 0, 4) };
-                    RenderOptions.SetBitmapScalingMode(im, BitmapScalingMode.HighQuality);
-                    _readerScrollStack.Children.Add(im);
-                    LoadFullPageIntoImageAsync(_readerPages[idx], idx, im, false, request);
-                }
+                BuildScrollPages(total);
                 return;
             }
 
+            ResetReaderScroll();
             _readerScrollViewer.Visibility = Visibility.Collapsed;
             _readerSpreadGrid.Visibility = Visibility.Visible;
 
@@ -9032,6 +9056,7 @@ namespace KomaComic.Windows
                     StartReadingClock();
                 }
                 _readerSingleImg.Tag = new ReaderImageState { Original = bmp, PageIndex = cur };
+                SaveReaderProgress();
                 QueueVisibleTranslation();
                 PlayPageTurnAnimation(animDir, prof.PageTurnAnim);
                 PrefetchNextReaderPages(cur, chapterReq);
@@ -9063,7 +9088,7 @@ namespace KomaComic.Windows
                 await LoadFullPageIntoImageAsync(_readerPages[firstIdx], firstIdx, _readerSingleImg, true, request);
                 if (request == _readerRenderRequest && _readerOpen)
                 {
-                    _readerSeekSlider.Value = Math.Min(Math.Max(1, firstIdx + 1), Math.Max(1, total));
+                    SetReaderPageLabel(firstIdx);
                     string singleTxt = string.Format("{0}/{1}", firstIdx + 1, total);
                     _readerSeekText.Text = singleTxt;
                     _readerPageBadgeText.Text = singleTxt;
@@ -9083,7 +9108,7 @@ namespace KomaComic.Windows
                 );
                 if (request == _readerRenderRequest && _readerOpen)
                 {
-                    _readerSeekSlider.Value = Math.Min(Math.Max(1, firstIdx + 1), Math.Max(1, total));
+                    SetReaderPageLabel(firstIdx);
                     string spreadTxt = string.Format("{0}-{1}/{2}", firstIdx + 1, secondIdx + 1, total);
                     _readerSeekText.Text = spreadTxt;
                     _readerPageBadgeText.Text = spreadTxt;
@@ -9105,7 +9130,7 @@ namespace KomaComic.Windows
                 if (!string.IsNullOrEmpty(memKey) && _readerPageInFlight.TryGetValue(memKey, out existing))
                     return existing;
                 Task<BitmapImage> created = LoadReaderBitmapCoreAsync(page, pageIdx, pages, memKey);
-                if (!string.IsNullOrEmpty(memKey)) _readerPageInFlight[memKey] = created;
+                if (!created.IsCompleted && !string.IsNullOrEmpty(memKey)) _readerPageInFlight[memKey] = created;
                 return created;
             }
         }
@@ -9137,12 +9162,13 @@ namespace KomaComic.Windows
                             () => _jsRunner.LoadPageBytesAsync(source, comic.Id, chapter.Id, page));
                     }
                 }
-                if (bitmap != null) PutCachedReaderBitmap(memKey, bitmap);
+                if (bitmap != null && _readerOpen && ReferenceEquals(pages, _readerPages))
+                    PutCachedReaderBitmap(memKey, bitmap);
                 return bitmap;
             }
             finally
             {
-                if (!string.IsNullOrEmpty(memKey))
+                if (ReferenceEquals(pages, _readerPages) && !string.IsNullOrEmpty(memKey))
                 {
                     lock (_readerCacheLock) { _readerPageInFlight.Remove(memKey); }
                 }
@@ -9206,6 +9232,7 @@ namespace KomaComic.Windows
                 StartReadingClock();
             }
             target.Tag = new ReaderImageState { Original = bitmap, PageIndex = pageIdx };
+            if (pageIdx == _readerPageIdx) SaveReaderProgress();
             QueueVisibleTranslation();
             if (detectWide && bitmap.PixelWidth > bitmap.PixelHeight * 1.15 && !_widePageFlags.ContainsKey(pageIdx))
             {
@@ -9370,7 +9397,6 @@ namespace KomaComic.Windows
                 _zoomScale = 1.0;
                 _readerZoomTransform.ScaleX = 1.0;
                 _readerZoomTransform.ScaleY = 1.0;
-                SaveReaderProgress();
                 RenderCurrentReaderPagesAsync();
                 return;
             }
@@ -9418,7 +9444,6 @@ namespace KomaComic.Windows
             _zoomScale = 1.0;
             _readerZoomTransform.ScaleX = 1.0;
             _readerZoomTransform.ScaleY = 1.0;
-            SaveReaderProgress();
             RenderCurrentReaderPagesAsync();
         }
 
@@ -9448,6 +9473,8 @@ namespace KomaComic.Windows
 
         private void CloseReader()
         {
+            FlushReaderProgress();
+            ResetReaderScroll();
             StopReadingClock();
             _readerPageReady = false;
             _readerOpen = false;

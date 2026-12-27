@@ -95,9 +95,9 @@ class ComicDetailActivity : AppCompatActivity() {
                 VeneraScriptParser.parseVeneraComicUri(c.sourceUri)?.let { (key, id) -> fetchAndSyncRemoteDetails(key, id) }
                 return@setOnClickListener
             }
-            val target = chapters.find { it.id == c.lastReadChapterId } ?: chapters.firstOrNull()
+            val target = if (c.lastReadChapterId > 0L) chapters.find { it.id == c.lastReadChapterId } else chapters.firstOrNull()
             if (target == null) {
-                Toast.makeText(this, "暂无章节", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "原章节暂不可用，请重新扫描或选择其他章节", Toast.LENGTH_SHORT).show()
             } else {
                 val startPage = if (target.id == c.lastReadChapterId) c.lastReadPage else target.lastReadPage
                 openReader(target, startPage)
@@ -227,7 +227,7 @@ class ComicDetailActivity : AppCompatActivity() {
 
     private fun bindLocalComicUi(loaded: Comic) {
         binding.toolbar.title = loaded.title
-        binding.tvTitle.text = loaded.title
+        binding.tvTitle.text = if (loaded.unavailable) "暂不可用 · ${loaded.title}" else loaded.title
         val sourceLabel = if (loaded.format == ComicFormat.ONLINE) {
             val srcKey = VeneraScriptParser.parseVeneraComicUri(loaded.sourceUri)?.first.orEmpty()
             val srcName = app.db.getComicSource(srcKey)?.name ?: srcKey

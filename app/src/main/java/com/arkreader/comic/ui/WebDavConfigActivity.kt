@@ -91,13 +91,13 @@ class WebDavConfigActivity : AppCompatActivity() {
         Toast.makeText(this, "已保存，正在扫描索引...", Toast.LENGTH_SHORT).show()
 
         lifecycleScope.launch {
-            val count = withContext(Dispatchers.IO) {
-                runCatching {
-                    LocalScanner(this@WebDavConfigActivity, app.db, app.coverCache).scanWarehouse(saved) {}
-                }.getOrDefault(0)
+            val report = withContext(Dispatchers.IO) {
+                LocalScanner(this@WebDavConfigActivity, app.db, app.coverCache).scanWithReport(saved)
             }
-            Toast.makeText(this@WebDavConfigActivity, "扫描完成，发现 $count 部漫画", Toast.LENGTH_SHORT).show()
-            finish()
+            Toast.makeText(this@WebDavConfigActivity, report.message(saved.name), Toast.LENGTH_LONG).show()
+            editingWarehouse = saved
+            binding.btnSave.isEnabled = true
+            if (report.error == null) finish()
         }
     }
 

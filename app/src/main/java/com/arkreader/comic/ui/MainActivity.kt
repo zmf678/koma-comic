@@ -1400,13 +1400,13 @@ class MainActivity : AppCompatActivity() {
         scanJob = lifecycleScope.launch {
             Toast.makeText(this@MainActivity, "开始扫描仓库...", Toast.LENGTH_SHORT).show()
             val scanner = LocalScanner(this@MainActivity, app.db, app.coverCache)
-            var total = 0
-            withContext(Dispatchers.IO) {
-                for (wh in warehouses) {
-                    total += scanner.scanWarehouse(wh) {}
-                }
+            val reports = withContext(Dispatchers.IO) {
+                warehouses.map { wh -> scanner.scanWithReport(wh) }
             }
-            Toast.makeText(this@MainActivity, "扫描完成，共索引 $total 部漫画", Toast.LENGTH_SHORT).show()
+            val errors = reports.sumOf { it.failures }
+            val unavailable = reports.sumOf { it.unavailable }
+            val detail = if (errors + unavailable > 0) "，读取失败 $errors 项，暂不可用 $unavailable 本，已保留旧记录" else ""
+            Toast.makeText(this@MainActivity, "共扫描到 ${reports.sumOf { it.count }} 本$detail", Toast.LENGTH_LONG).show()
             if (currentNavMode == NAV_WAREHOUSE) warehousePanel.refresh()
             else {
                 if (currentNavMode == NAV_BOOKSHELF) rebuildCollectionChips()
@@ -1450,7 +1450,10 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val targetChapter = if (comic.lastReadChapterId > 0L) {
-            chapters.find { it.id == comic.lastReadChapterId } ?: chapters.first()
+            chapters.find { it.id == comic.lastReadChapterId } ?: run {
+                Toast.makeText(this, "原章节暂不可用，请重新扫描或选择其他章节", Toast.LENGTH_LONG).show()
+                return
+            }
         } else {
             chapters.first()
         }
@@ -1774,7 +1777,7 @@ private class ComicAdapter(
             when (wrapped) {
                 is DisplayComicItem.Local -> {
                     val item = wrapped.comic
-                    b.tvTitle.text = item.title
+                    b.tvTitle.text = if (item.unavailable) "暂不可用 · ${item.title}" else item.title
                     val sub = when {
                         item.totalChapters > 1 -> "${item.totalChapters} 话"
                         item.format != ComicFormat.ONLINE -> item.format.name
@@ -1826,7 +1829,7 @@ private class ComicAdapter(
             when (wrapped) {
                 is DisplayComicItem.Local -> {
                     val item = wrapped.comic
-                    b.tvTitle.text = item.title
+                    b.tvTitle.text = if (item.unavailable) "暂不可用 · ${item.title}" else item.title
                     val readInfo = if (item.lastReadAt > 0L) "最近: ${dateFormat.format(Date(item.lastReadAt))}" else "未读"
                     b.tvSub.text = "${item.format.name} · ${item.totalChapters} 章节 · $readInfo"
                     loadLocalCover(item.coverCacheKey, b.ivCover, null)

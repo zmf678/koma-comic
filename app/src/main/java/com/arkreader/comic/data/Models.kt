@@ -92,7 +92,8 @@ data class Comic(
     val lastReadAt: Long = 0,
     val updatedAt: Long = 0,
     val isFavorite: Boolean = false,
-    val readerConfigId: Long = 1
+    val readerConfigId: Long = 1,
+    val unavailable: Boolean = false
 )
 
 data class Chapter(

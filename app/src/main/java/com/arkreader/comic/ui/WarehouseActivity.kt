@@ -100,12 +100,12 @@ class WarehouseActivity : AppCompatActivity() {
         scanningId = wh.id
         Toast.makeText(this, "开始扫描「${wh.name}」...", Toast.LENGTH_SHORT).show()
         lifecycleScope.launch {
-            val count = withContext(Dispatchers.IO) {
-                LocalScanner(this@WarehouseActivity, app.db, app.coverCache).scanWarehouse(wh) {}
+            val report = withContext(Dispatchers.IO) {
+                LocalScanner(this@WarehouseActivity, app.db, app.coverCache).scanWithReport(wh)
             }
             scanningId = -1L
             loadWarehouses()
-            Toast.makeText(this@WarehouseActivity, "「${wh.name}」扫描完成，共 $count 部漫画", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this@WarehouseActivity, report.message(wh.name), Toast.LENGTH_LONG).show()
         }
     }
 

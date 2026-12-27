@@ -82,10 +82,25 @@ class MainWarehousePanel(
                     val safeName = rawName.replace(Regex("[\\\\/:*?\"<>|]"), "_")
                     val target = java.io.File(importDir, safeName)
                     runCatching {
-                        activity.contentResolver.openInputStream(uri)?.use { input ->
-                            target.outputStream().use { output -> input.copyTo(output) }
+                        val tmp = java.io.File.createTempFile(".import", ".part", importDir)
+                        try {
+                            val input = activity.contentResolver.openInputStream(uri) ?: error("未能读取文件")
+                            input.use { stream -> tmp.outputStream().use { stream.copyTo(it) } }
+                            if (safeName.endsWith(".pdf", true)) {
+                                android.os.ParcelFileDescriptor.open(tmp, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use {
+                                    android.graphics.pdf.PdfRenderer(it).use { pdf -> check(pdf.pageCount > 0) }
+                                }
+                            } else {
+                                java.util.zip.ZipFile(tmp).use { zip ->
+                                    check(zip.entries().asSequence().any { entry -> !entry.isDirectory &&
+                                        com.arkreader.comic.engine.NaturalSort.isImageName(entry.name.substringAfterLast('/')) })
+                                }
+                            }
+                            check(tmp.renameTo(target))
+                            copied++
+                        } finally {
+                            tmp.delete()
                         }
-                        copied++
                     }
                 }
             }
@@ -93,6 +108,7 @@ class MainWarehousePanel(
                 Toast.makeText(activity, "未导入任何压缩包", Toast.LENGTH_SHORT).show()
                 return@launch
             }
+            if (copied < uris.size) Toast.makeText(activity, "有 ${uris.size - copied} 个文件未能导入，原文件已保留", Toast.LENGTH_LONG).show()
             val dirUri = Uri.fromFile(importDir).toString()
             val existing = app.db.getWarehouses().find { it.uriOrUrl == dirUri }
             val wh = existing ?: run {
@@ -159,14 +175,12 @@ class MainWarehousePanel(
     private fun scanSingleWarehouse(wh: Warehouse) {
         Toast.makeText(activity, "正在扫描「${wh.name}」...", Toast.LENGTH_SHORT).show()
         activity.lifecycleScope.launch {
-            val count = withContext(Dispatchers.IO) {
-                runCatching {
-                    LocalScanner(activity, app.db, app.coverCache).scanWarehouse(wh) {}
-                }.getOrDefault(0)
+            val report = withContext(Dispatchers.IO) {
+                LocalScanner(activity, app.db, app.coverCache).scanWithReport(wh)
             }
             refresh()
             onComicsChanged()
-            Toast.makeText(activity, "「${wh.name}」扫描完成，索引 $count 部漫画", Toast.LENGTH_SHORT).show()
+            Toast.makeText(activity, report.message(wh.name), Toast.LENGTH_LONG).show()
         }
     }
 

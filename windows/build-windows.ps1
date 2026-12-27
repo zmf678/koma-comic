@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Version = "1.5.7",
+    [string]$Version = "1.5.8",
     [switch]$SkipArchive
 )
 
@@ -7,7 +7,10 @@ $ErrorActionPreference = "Stop"
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoRoot = Split-Path -Parent $ScriptDir
-$OutAppDir = Join-Path $RepoRoot "build\windows\KomaComic-windows-x64"
+$RunDir = Join-Path $RepoRoot "build\windows\KomaComic-windows-x64"
+# Always build a clean distribution. Never archive or recursively delete a live portable installation.
+$StageRoot = [IO.Path]::GetFullPath((Join-Path $RepoRoot "build\windows"))
+$OutAppDir = Join-Path $StageRoot ("stage-" + [guid]::NewGuid().ToString("N"))
 $ReleaseDir = Join-Path $RepoRoot "build\release"
 $NugetDir = Join-Path $ScriptDir ".nuget\webview2"
 $LogoPng = Join-Path $RepoRoot "app\src\main\res\drawable-nodpi\ic_koma_logo.png"
@@ -58,8 +61,7 @@ if (-not $CoreDll -or -not $WinFormsDll -or -not $LoaderDll) {
 }
 
 Write-Host "==> [3/5] 准备便携版输出目录: $OutAppDir"
-if (Test-Path $OutAppDir) { Remove-Item -Path $OutAppDir -Recurse -Force }
-New-Item -ItemType Directory -Path $OutAppDir -Force | Out-Null
+New-Item -ItemType Directory -Path $OutAppDir | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $OutAppDir "assets") -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $OutAppDir "data") -Force | Out-Null
 
@@ -191,6 +193,7 @@ $cscArgs = @(
     (Join-Path $ScriptDir "TranslationUsage.cs"),
     (Join-Path $ScriptDir "ReadingProfile.cs"),
     (Join-Path $ScriptDir "ReaderTranslationControls.cs"),
+    (Join-Path $ScriptDir "ReaderScroll.cs"),
     (Join-Path $ScriptDir "GithubFeedback.cs")
 )
 
@@ -206,12 +209,28 @@ Copy-Item -Path $LoaderDll.FullName -Destination $OutAppDir -Force
 Copy-Item -Path (Join-Path $RepoRoot "app\src\main\assets\*") -Destination (Join-Path $OutAppDir "assets") -Recurse -Force
 Copy-Item -Path $LogoPng -Destination (Join-Path $OutAppDir "assets\ic_koma_logo.png") -Force
 
+New-Item -ItemType Directory -Path $RunDir -Force | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $RunDir "data") -Force | Out-Null
+Get-ChildItem -LiteralPath $OutAppDir -File | ForEach-Object {
+    Copy-Item -LiteralPath $_.FullName -Destination $RunDir -Force
+}
+$RunAssets = Join-Path $RunDir "assets"
+New-Item -ItemType Directory -Path $RunAssets -Force | Out-Null
+Copy-Item -Path (Join-Path $OutAppDir "assets\*") -Destination $RunAssets -Recurse -Force
+
 if (-not $SkipArchive) {
     if (-not (Test-Path $ReleaseDir)) { New-Item -ItemType Directory -Path $ReleaseDir -Force | Out-Null }
     $ZipPath = Join-Path $ReleaseDir "KomaComic-v$Version-windows-x64.zip"
     if (Test-Path $ZipPath) { Remove-Item -Path $ZipPath -Force }
-    Compress-Archive -Path (Join-Path $OutAppDir "*") -DestinationPath $ZipPath -CompressionLevel Optimal
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::CreateFromDirectory($OutAppDir, $ZipPath, [System.IO.Compression.CompressionLevel]::Optimal, $false)
     Write-Host "==> 完成 Windows WPF 高清发布包: $ZipPath"
 } else {
-    Write-Host "==> 完成 Windows WPF 高清目录构建: $OutAppDir"
+    Write-Host "==> 完成 Windows WPF 高清目录构建: $RunDir"
+}
+
+$Stage = Get-Item -LiteralPath $OutAppDir
+if ($Stage.Parent.FullName -eq $StageRoot -and $Stage.Name -match '^stage-[0-9a-f]{32}$' -and
+    -not ($Stage.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    Remove-Item -LiteralPath $Stage.FullName -Recurse -Force
 }

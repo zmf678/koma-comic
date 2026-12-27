@@ -43,7 +43,8 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 last_read_at INTEGER NOT NULL DEFAULT 0,
                 updated_at INTEGER NOT NULL DEFAULT 0,
                 is_favorite INTEGER NOT NULL DEFAULT 0,
-                reader_config_id INTEGER NOT NULL DEFAULT 1
+                reader_config_id INTEGER NOT NULL DEFAULT 1,
+                unavailable INTEGER NOT NULL DEFAULT 0
             )
         """)
         db.execSQL("CREATE INDEX idx_comics_wh ON comics(warehouse_id)")
@@ -58,7 +59,8 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 entry_prefix TEXT NOT NULL DEFAULT '',
                 page_count INTEGER NOT NULL DEFAULT 0,
                 sort_order INTEGER NOT NULL DEFAULT 0,
-                last_read_page INTEGER NOT NULL DEFAULT 0
+                last_read_page INTEGER NOT NULL DEFAULT 0,
+                unavailable INTEGER NOT NULL DEFAULT 0
             )
         """)
         db.execSQL("CREATE INDEX idx_chapters_comic ON chapters(comic_id)")
@@ -153,6 +155,7 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (db.version >= newVersion) return
         if (oldVersion < 2) {
             db.execSQL("UPDATE reader_configs SET double_page_mode = 'AUTO_LANDSCAPE' WHERE id = 1 AND double_page_mode = 'NORMAL'")
         }
@@ -179,6 +182,32 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         }
         if (oldVersion < 5) createReadingTimeTable(db)
         if (oldVersion in 4..5) db.execSQL("ALTER TABLE online_metadata ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'")
+        if (oldVersion < 7) {
+            // Another helper may have completed the upgrade while this connection waited for the lock.
+            for (table in listOf("comics", "chapters")) {
+                val exists = db.rawQuery("PRAGMA table_info($table)", null).use { cursor ->
+                    val name = cursor.getColumnIndexOrThrow("name")
+                    while (cursor.moveToNext()) {
+                        if (cursor.getString(name) == "unavailable") return@use true
+                    }
+                    false
+                }
+                if (!exists) db.execSQL("ALTER TABLE $table ADD COLUMN unavailable INTEGER NOT NULL DEFAULT 0")
+            }
+            // Earlier local rescans replaced chapter IDs without moving bookmarks.
+            // Never guess between duplicate titles, or move a still valid bookmark.
+            db.execSQL("""
+                UPDATE bookmarks SET chapter_id = (
+                    SELECT MIN(id) FROM chapters
+                    WHERE comic_id = bookmarks.comic_id AND title = bookmarks.chapter_title
+                )
+                WHERE comic_id IN (SELECT id FROM comics WHERE format <> 'ONLINE')
+                  AND NOT EXISTS (SELECT 1 FROM chapters WHERE id = bookmarks.chapter_id
+                                  AND comic_id = bookmarks.comic_id)
+                  AND 1 = (SELECT COUNT(*) FROM chapters
+                           WHERE comic_id = bookmarks.comic_id AND title = bookmarks.chapter_title)
+            """.trimIndent())
+        }
     }
 
     private fun createReadingTimeTable(db: SQLiteDatabase) {
@@ -457,7 +486,7 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     fun getChapters(comicId: Long): List<Chapter> {
         val list = mutableListOf<Chapter>()
         readableDatabase.rawQuery(
-            "SELECT * FROM chapters WHERE comic_id = ? ORDER BY sort_order ASC, id ASC",
+            "SELECT * FROM chapters WHERE comic_id = ? AND unavailable = 0 ORDER BY sort_order ASC, id ASC",
             arrayOf(comicId.toString())
         ).use { c ->
             while (c.moveToNext()) list.add(c.toChapter())
@@ -507,17 +536,13 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 }
             }
 
-            val scannedUris = scanned.mapTo(HashSet()) { it.sourceUri }
-            for ((uri, oldComic) in existingByUri) {
-                if (uri !in scannedUris) {
-                    writableDatabase.delete("chapters", "comic_id = ?", arrayOf(oldComic.id.toString()))
-                    writableDatabase.delete("bookshelf_comics", "comic_id = ?", arrayOf(oldComic.id.toString()))
-                    writableDatabase.delete("bookmarks", "comic_id = ?", arrayOf(oldComic.id.toString()))
-                    writableDatabase.delete("comics", "id = ?", arrayOf(oldComic.id.toString()))
-                }
-            }
+            // Missing from a listing is not evidence of user intent to delete data.
+            // Mark and reconcile in the same transaction, including temporarily missing chapters.
+            check(getWarehouse(warehouseId) != null) { "仓库已移除，扫描结果未写入" }
+            writableDatabase.execSQL("UPDATE comics SET unavailable=1 WHERE warehouse_id=?", arrayOf(warehouseId))
 
-            for (item in scanned) {
+            for (item in scanned.distinctBy { it.sourceUri }) {
+                val incoming = item.chapters.distinctBy { it.sourceUri to it.entryPrefix }
                 val old = existingByUri[item.sourceUri]
                 val comicCv = ContentValues().apply {
                     put("warehouse_id", warehouseId)
@@ -525,14 +550,15 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                     put("source_uri", item.sourceUri)
                     put("format", item.format.name)
                     put("cover_cache_key", item.coverCacheKey)
-                    put("total_chapters", item.chapters.size)
+                    put("total_chapters", incoming.size)
                     put("updated_at", now)
+                    put("unavailable", 0)
                 }
                 val comicId = if (old != null) {
                     writableDatabase.update("comics", comicCv, "id = ?", arrayOf(old.id.toString()))
                     old.id
                 } else {
-                    val id = writableDatabase.insert("comics", null, comicCv)
+                    val id = writableDatabase.insertOrThrow("comics", null, comicCv)
                     if (defaultBookshelfId > 0 && id > 0) {
                         val bc = ContentValues().apply {
                             put("bookshelf_id", defaultBookshelfId)
@@ -544,40 +570,34 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                     id
                 }
 
-                // Preserve chapter last_read_page by title or sourceUri
-                val oldChapters = mutableMapOf<String, Chapter>()
+                val oldChapters = mutableMapOf<Pair<String, String>, Chapter>()
                 readableDatabase.rawQuery(
                     "SELECT * FROM chapters WHERE comic_id = ?",
                     arrayOf(comicId.toString())
                 ).use { c ->
                     while (c.moveToNext()) {
                         val ch = c.toChapter()
-                        oldChapters[ch.sourceUri + "|" + ch.entryPrefix] = ch
+                        oldChapters[ch.sourceUri to ch.entryPrefix] = ch
                     }
                 }
-                writableDatabase.delete("chapters", "comic_id = ?", arrayOf(comicId.toString()))
-
-                var restoredLastChapterId = 0L
-                item.chapters.forEachIndexed { idx, ch ->
-                    val prev = oldChapters[ch.sourceUri + "|" + ch.entryPrefix]
+                writableDatabase.execSQL("UPDATE chapters SET unavailable=1 WHERE comic_id=?", arrayOf(comicId))
+                incoming.forEachIndexed { idx, ch ->
+                    val prev = oldChapters[ch.sourceUri to ch.entryPrefix]
                     val chCv = ContentValues().apply {
                         put("comic_id", comicId)
                         put("title", ch.title)
                         put("source_uri", ch.sourceUri)
                         put("format", ch.format.name)
                         put("entry_prefix", ch.entryPrefix)
-                        put("page_count", ch.pageCount)
+                        if (ch.pageCount > 0 || prev == null) put("page_count", ch.pageCount)
                         put("sort_order", idx)
-                        put("last_read_page", prev?.lastReadPage ?: 0)
+                        put("unavailable", 0)
                     }
-                    val newChapId = writableDatabase.insert("chapters", null, chCv)
-                    if (old != null && prev != null && old.lastReadChapterId == prev.id) {
-                        restoredLastChapterId = newChapId
+                    if (prev == null) {
+                        writableDatabase.insertOrThrow("chapters", null, chCv)
+                    } else {
+                        writableDatabase.update("chapters", chCv, "id = ?", arrayOf(prev.id.toString()))
                     }
-                }
-                if (restoredLastChapterId > 0) {
-                    val fix = ContentValues().apply { put("last_read_chapter_id", restoredLastChapterId) }
-                    writableDatabase.update("comics", fix, "id = ?", arrayOf(comicId.toString()))
                 }
             }
 
@@ -590,6 +610,11 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     }
 
     // --- Bookshelves ---
+
+    fun unavailableCount(warehouseId: Long): Int = readableDatabase.rawQuery(
+        "SELECT COUNT(*) FROM comics WHERE warehouse_id=? AND unavailable=1",
+        arrayOf(warehouseId.toString())
+    ).use { it.moveToFirst(); it.getInt(0) }
 
     fun getBookshelves(): List<Bookshelf> {
         val list = mutableListOf<Bookshelf>()
@@ -1003,7 +1028,8 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         lastReadAt = getLong(getColumnIndexOrThrow("last_read_at")),
         updatedAt = getLong(getColumnIndexOrThrow("updated_at")),
         isFavorite = getInt(getColumnIndexOrThrow("is_favorite")) == 1,
-        readerConfigId = getLong(getColumnIndexOrThrow("reader_config_id"))
+        readerConfigId = getLong(getColumnIndexOrThrow("reader_config_id")),
+        unavailable = getInt(getColumnIndexOrThrow("unavailable")) == 1
     )
 
     private fun Cursor.toChapter() = Chapter(
@@ -1065,7 +1091,7 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
     companion object {
         private const val DB_NAME = "ark_reader.db"
-        private const val DB_VERSION = 6
+        private const val DB_VERSION = 7
 
         fun hashPin(pin: String): String {
             val digest = MessageDigest.getInstance("SHA-256").digest(pin.toByteArray(Charsets.UTF_8))

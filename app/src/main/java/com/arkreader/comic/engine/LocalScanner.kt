@@ -10,7 +10,6 @@ import com.arkreader.comic.data.ComicFormat
 import com.arkreader.comic.data.DatabaseHelper
 import com.arkreader.comic.data.Warehouse
 import com.arkreader.comic.data.WarehouseType
-import java.io.FileOutputStream
 import java.util.zip.ZipFile
 
 class LocalScanner(
@@ -18,11 +17,28 @@ class LocalScanner(
     private val db: DatabaseHelper,
     private val coverCache: CoverCache
 ) {
+    private var failures = 0
+
+    data class ScanReport(val count: Int, val unavailable: Int, val failures: Int, val error: String? = null) {
+        fun message(name: String): String = when {
+            error != null -> "「$name」扫描失败，原记录已保留。$error"
+            unavailable > 0 || failures > 0 -> "「$name」扫描到 $count 本，读取失败 $failures 项，另有 $unavailable 本暂不可用。已保留原记录"
+            else -> "「$name」扫描完成，共 $count 本"
+        }
+    }
+
+    fun scanWithReport(warehouse: Warehouse): ScanReport = try {
+        val count = scanWarehouse(warehouse)
+        ScanReport(count, db.unavailableCount(warehouse.id), failures)
+    } catch (ex: Exception) {
+        ScanReport(0, 0, 1, ex.message.orEmpty().lineSequence().first().take(120))
+    }
 
     fun scanWarehouse(
         warehouse: Warehouse,
         onProgress: ((String) -> Unit)? = null
     ): Int {
+        failures = 0
         val scanned = when (warehouse.type) {
             WarehouseType.LOCAL_SAF -> scanSafWarehouse(warehouse, onProgress)
             WarehouseType.WEBDAV -> scanWebDavWarehouse(warehouse, onProgress)
@@ -41,6 +57,7 @@ class LocalScanner(
         } else {
             DocumentFile.fromTreeUri(context, rootUri)
         } ?: throw IllegalStateException("无法访问目录，请重新授权仓库目录")
+        check(rootDoc.isDirectory && rootDoc.canRead()) { "无法读取仓库，请检查目录权限" }
 
         if (warehouse.hideInGallery) {
             ensureNoMedia(rootDoc)
@@ -61,10 +78,10 @@ class LocalScanner(
                 if (comic != null) results.add(comic)
             } else if (NaturalSort.isArchiveName(name)) {
                 val comic = scanSingleArchiveComic(item, name)
-                if (comic != null) results.add(comic)
+                if (comic != null) results.add(comic) else failures++
             } else if (NaturalSort.isPdfName(name)) {
                 val comic = scanSinglePdfComic(item, name)
-                if (comic != null) results.add(comic)
+                if (comic != null) results.add(comic) else failures++
             }
         }
         return results
@@ -168,15 +185,8 @@ class LocalScanner(
     ): DatabaseHelper.ScannedComic? {
         val uriStr = file.uri.toString()
         val fmt = if (fileName.endsWith(".epub", true)) ComicFormat.EPUB else ComicFormat.ZIP
-        val coverKey = coverCache.makeKey(uriStr)
-        val localZip = coverCache.getTempArchiveFile(coverKey, "zip")
-
         runCatching {
-            if (!localZip.exists() || localZip.length() == 0L) {
-                context.contentResolver.openInputStream(file.uri)?.use { input ->
-                    FileOutputStream(localZip).use { out -> input.copyTo(out, 64 * 1024) }
-                }
-            }
+            val localZip = LocalArchive.open(context, file.uri, coverCache, refresh = true)
             ZipFile(localZip).use { zip ->
                 val imageEntries = mutableListOf<String>()
                 val enum = zip.entries()
@@ -189,6 +199,7 @@ class LocalScanner(
                 if (imageEntries.isEmpty()) return null
                 imageEntries.sortWith { a, b -> NaturalSort.compare(a, b) }
 
+                val coverKey = coverCache.makeKey("$uriStr|${zip.getEntry(imageEntries.first())?.crc}")
                 if (!coverCache.hasCover(coverKey)) {
                     val firstEntry = zip.getEntry(imageEntries.first())
                     if (firstEntry != null) {
@@ -290,8 +301,12 @@ class LocalScanner(
             if (entry.name.startsWith(".")) continue
             onProgress?.invoke("WebDAV 扫描: ${entry.name}")
             if (entry.isCollection) {
-                val subItems = runCatching { client.listDirectory(entry.href) }.getOrDefault(emptyList())
-                    .sortedWith { a, b -> NaturalSort.compare(a.name, b.name) }
+                val subItems = try {
+                    client.listDirectory(entry.href).sortedWith { a, b -> NaturalSort.compare(a.name, b.name) }
+                } catch (_: Exception) {
+                    failures++
+                    continue
+                }
                 val chapters = mutableListOf<DatabaseHelper.ScannedChapter>()
                 for (sub in subItems) {
                     when {

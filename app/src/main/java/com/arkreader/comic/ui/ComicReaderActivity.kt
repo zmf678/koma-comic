@@ -86,6 +86,8 @@ class ComicReaderActivity : AppCompatActivity() {
     private var widePageFlags: BooleanArray = BooleanArray(0)
     private var slots: List<PageSlot> = emptyList()
     private var currentSlotIndex: Int = 0
+    private var displayedProgress: Pair<Long, Int>? = null
+    private var pendingProgress: Job? = null
     private var readingClock: Job? = null
     private var readingStart: java.time.Instant? = null
     private var readingTick = 0L
@@ -110,7 +112,11 @@ class ComicReaderActivity : AppCompatActivity() {
     private val easeOutCubic = PathInterpolator(0.22f, 1f, 0.36f, 1f)
     private val easeInCubic = PathInterpolator(0.4f, 0f, 1f, 1f)
 
-    private val bitmapCache = object : LruCache<Int, Bitmap>(18) {}
+    private val bitmapCache = object : LruCache<Int, Bitmap>(
+        (Runtime.getRuntime().maxMemory() / 6).coerceIn(16L shl 20, 128L shl 20).toInt()
+    ) {
+        override fun sizeOf(key: Int, value: Bitmap) = value.allocationByteCount
+    }
     private val vpCallback = object : ViewPager2.OnPageChangeCallback() {
         override fun onPageSelected(position: Int) {
             onSlotSelected(position)
@@ -259,7 +265,7 @@ class ComicReaderActivity : AppCompatActivity() {
     }
 
     private fun startReadingClock() {
-        if (!readerForeground || pageSource == null || currentComic == null || readingStart != null) return
+        if (!readerForeground || displayedProgress == null || pageSource == null || readingStart != null) return
         readingStart = java.time.Instant.now()
         readingTick = android.os.SystemClock.uptimeMillis()
         readingClock = lifecycleScope.launch {
@@ -495,7 +501,7 @@ class ComicReaderActivity : AppCompatActivity() {
     private fun loadComicAndConfig(initialRawPage: Int) {
         val c = app.db.getComic(comicId)
         chapters = app.db.getChapters(comicId)
-        val ch = chapters.find { it.id == chapterId } ?: chapters.firstOrNull()
+        val ch = if (chapterId > 0) chapters.find { it.id == chapterId } else chapters.firstOrNull()
         if (c == null || ch == null) {
             Toast.makeText(this, "无法加载漫画章节", Toast.LENGTH_SHORT).show()
             finish()
@@ -675,6 +681,13 @@ class ComicReaderActivity : AppCompatActivity() {
     }
 
     private fun openChapterSource(chapter: Chapter, initialRawPage: Int) {
+        saveCurrentProgress()
+        displayedProgress = null
+        slots = emptyList()
+        currentSlotIndex = 0
+        cancelPageLoads()
+        binding.rvVertical.adapter = null
+        binding.vpHorizontal.adapter = null
         stopReadingClock()
         val wh = currentComic?.let { app.db.getWarehouse(it.warehouseId) }
         binding.tvLoadingStatus.text = "正在加载章节…"
@@ -703,7 +716,9 @@ class ComicReaderActivity : AppCompatActivity() {
                         error("该章节暂无可读页面")
                     }
                     val flags = BooleanArray(src.pageCount)
-                    if (chapter.format != ComicFormat.ONLINE && src.pageCount <= 400) {
+                    if (readerConfig.scrollMode != ScrollMode.VERTICAL &&
+                        readerConfig.doublePageMode != DoublePageMode.NORMAL &&
+                        chapter.format != ComicFormat.ONLINE && src.pageCount <= 400) {
                         for (i in 0 until src.pageCount) {
                             val size = src.getPageSize(i)
                             if (size != null && size.first > size.second * 1.15f) {
@@ -727,7 +742,6 @@ class ComicReaderActivity : AppCompatActivity() {
             }
             binding.readerLoadingBox.visibility = View.GONE
             pageSource = result.first
-            startReadingClock()
             widePageFlags = result.second
             app.db.updateChapterPageCount(chapter.id, result.first.pageCount)
             rebuildSlotsAndRender(initialRawPage)
@@ -752,6 +766,7 @@ class ComicReaderActivity : AppCompatActivity() {
     private fun rebuildSlotsAndRender(targetRawPage: Int) {
         val count = pageSource?.pageCount ?: 0
         if (count <= 0) return
+        cancelPageLoads()
         resetTranslations()
 
         val effectiveMode = if (readerConfig.scrollMode == ScrollMode.VERTICAL) DoublePageMode.NORMAL else effectiveDoublePageMode()
@@ -863,6 +878,9 @@ class ComicReaderActivity : AppCompatActivity() {
             translationRequest++
         }
         currentSlotIndex = nextSlot
+        activePageRecycler()?.findViewHolderForAdapterPosition(nextSlot)?.itemView?.let {
+            if (it is ZoomableImageView) confirmDisplayedPage(it, nextSlot)
+        }
         if (translationEnabled) binding.root.post { translateCurrentPage() }
         val shortLabel = formatSeekShort(currentSlotIndex)
         binding.tvPageIndicator.text = shortLabel
@@ -1315,7 +1333,6 @@ class ComicReaderActivity : AppCompatActivity() {
             Toast.makeText(this, if (offset < 0) "已经是第一章" else "已经是最后一章", Toast.LENGTH_SHORT).show()
             return
         }
-        saveCurrentProgress()
         val nextChap = chapters[nextIdx]
         chapterId = nextChap.id
         currentChapter = nextChap
@@ -1323,9 +1340,36 @@ class ComicReaderActivity : AppCompatActivity() {
         openChapterSource(nextChap, 0)
     }
 
+    private fun cancelPageLoads() {
+        prefetchJob?.cancel()
+        pageBindJobs.values.toList().forEach { it.cancel() }
+        pageBindJobs.clear()
+        inFlightSlotJobs.values.forEach { it.cancel() }
+        inFlightSlotJobs.clear()
+    }
+
+    // Loading, prefetch and a failed decode must never replace a valid resume point.
+    private fun confirmDisplayedPage(view: ZoomableImageView, position: Int) {
+        if (pageSource == null || position != currentSlotIndex || position !in slots.indices ||
+            view.tag != position || view.drawable == null || !view.isAttachedToWindow ||
+            view.parent !== activePageRecycler()) return
+        val confirmed = chapterId to getCurrentRawPage()
+        if (displayedProgress == confirmed) return
+        displayedProgress = confirmed
+        startReadingClock()
+        pendingProgress?.cancel()
+        pendingProgress = lifecycleScope.launch {
+            kotlinx.coroutines.delay(450)
+            pendingProgress = null
+            saveCurrentProgress()
+        }
+    }
+
     private fun saveCurrentProgress() {
-        val ch = currentChapter ?: return
-        app.db.updateReadingProgress(comicId, ch.id, getCurrentRawPage())
+        pendingProgress?.cancel()
+        pendingProgress = null
+        val (id, page) = displayedProgress ?: return
+        app.db.updateReadingProgress(comicId, id, page)
     }
 
     private fun showChapterPickerDialog() {
@@ -1337,7 +1381,6 @@ class ComicReaderActivity : AppCompatActivity() {
             .setSingleChoiceItems(names, currentIdx) { dialog, which ->
                 dialog.dismiss()
                 if (which != currentIdx) {
-                    saveCurrentProgress()
                     val chosen = chapters[which]
                     chapterId = chosen.id
                     currentChapter = chosen
@@ -1370,7 +1413,11 @@ class ComicReaderActivity : AppCompatActivity() {
                     Toast.makeText(this, "已添加书签", Toast.LENGTH_SHORT).show()
                 } else {
                     val b = bookmarks[which - 1]
-                    val targetCh = chapters.find { it.id == b.chapterId } ?: ch
+                    val targetCh = chapters.find { it.id == b.chapterId }
+                    if (targetCh == null) {
+                        Toast.makeText(this, "书签对应的章节暂不可用，请重新扫描仓库", Toast.LENGTH_LONG).show()
+                        return@setItems
+                    }
                     if (targetCh.id != chapterId) {
                         chapterId = targetCh.id
                         currentChapter = targetCh
@@ -1748,6 +1795,11 @@ class ComicReaderActivity : AppCompatActivity() {
 
         override fun getItemCount(): Int = slots.size
 
+        override fun onViewAttachedToWindow(holder: PageVH) {
+            val position = holder.imageView.tag as? Int ?: return
+            confirmDisplayedPage(holder.imageView, position)
+        }
+
         override fun onViewRecycled(holder: PageVH) {
             super.onViewRecycled(holder)
             pageBindJobs.remove(holder.imageView)?.cancel()
@@ -1770,6 +1822,7 @@ class ComicReaderActivity : AppCompatActivity() {
             if (cached != null && !cached.isRecycled) {
                 if (isVertical) view.minimumHeight = 0
                 view.setImageBitmap(cached)
+                confirmDisplayedPage(view, position)
                 if (!isVertical) view.resetZoom()
                 if (translationEnabled && translated == null) {
                     translateVisiblePage(view, cached, position)
@@ -1786,6 +1839,7 @@ class ComicReaderActivity : AppCompatActivity() {
                 if (bmp != null) {
                     if (isVertical) view.minimumHeight = 0
                     view.setImageBitmap(bmp)
+                    confirmDisplayedPage(view, position)
                     translateVisiblePage(view, bmp, position)
                     if (!isVertical) view.resetZoom()
                 } else {

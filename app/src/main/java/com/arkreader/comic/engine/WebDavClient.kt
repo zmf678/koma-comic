@@ -1,14 +1,20 @@
 package com.arkreader.comic.engine
 
-import android.util.Base64
+import okhttp3.Credentials
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
-import java.net.HttpURLConnection
 import java.net.URL
-import java.net.URLDecoder
+import java.util.concurrent.TimeUnit
 
 data class WebDavEntry(
     val href: String,
@@ -22,57 +28,81 @@ class WebDavClient(
     private val username: String = "",
     private val password: String = ""
 ) {
-    private fun authHeader(): String? {
-        if (username.isBlank() && password.isBlank()) return null
-        val creds = "$username:$password".toByteArray(Charsets.UTF_8)
-        return "Basic " + Base64.encodeToString(creds, Base64.NO_WRAP)
+    companion object {
+        private val http = OkHttpClient.Builder()
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .build()
     }
 
-    fun normalizeUrl(raw: String): String {
-        return raw.trimEnd('/')
+    private val origin = baseUrl.toHttpUrl()
+
+    private fun sameServer(target: HttpUrl) =
+        origin.scheme == target.scheme && origin.host == target.host && origin.port == target.port
+
+    private fun <T> execute(request: Request, read: (Response) -> T): T {
+        var url = request.url
+        repeat(5) {
+            require(sameServer(url)) { "WebDAV 地址发生跨站跳转，请填写最终仓库地址" }
+            val builder = request.newBuilder().url(url)
+            if (username.isNotBlank() || password.isNotBlank()) {
+                builder.header("Authorization", Credentials.basic(username, password, Charsets.UTF_8))
+            }
+            http.newCall(builder.build()).execute().use { response ->
+                if (response.code in listOf(301, 302, 307, 308)) {
+                    url = response.header("Location")?.let(url::resolve) ?: error("WebDAV 重定向缺少地址")
+                } else {
+                    when (response.code) {
+                        401, 403 -> error("WebDAV 认证失败或没有访问权限（HTTP ${response.code}）")
+                        304 -> return read(response)
+                    }
+                    check(response.isSuccessful) { "WebDAV HTTP ${response.code}" }
+                    return read(response)
+                }
+            }
+        }
+        error("WebDAV 重定向次数过多")
     }
 
     fun listDirectory(dirUrl: String): List<WebDavEntry> {
-        val url = URL(if (dirUrl.endsWith("/")) dirUrl else "$dirUrl/")
-        val conn = (url.openConnection() as HttpURLConnection).apply {
-            requestMethod = "PROPFIND"
-            connectTimeout = 12_000
-            readTimeout = 20_000
-            setRequestProperty("Depth", "1")
-            setRequestProperty("Content-Type", "application/xml; charset=utf-8")
-            authHeader()?.let { setRequestProperty("Authorization", it) }
-            doOutput = true
-        }
+        val parsed = dirUrl.toHttpUrl()
+        val url = if (parsed.encodedPath.endsWith("/")) parsed else parsed.newBuilder().addPathSegment("").build()
         val body = """<?xml version="1.0" encoding="utf-8"?><D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/><D:getcontentlength/><D:displayname/></D:prop></D:propfind>"""
-        conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-
-        val code = conn.responseCode
-        if (code !in 200..299) {
-            throw IllegalStateException("WebDAV HTTP $code")
+        val request = Request.Builder().url(url).header("Depth", "1")
+            .method("PROPFIND", body.toRequestBody("application/xml; charset=utf-8".toMediaType())).build()
+        return execute(request) { response ->
+            parseMultiStatus(response.request.url.toUrl(), checkNotNull(response.body).byteStream())
         }
-        return conn.inputStream.use { parseMultiStatus(url, it) }
     }
 
-    fun downloadToFile(fileUrl: String, target: File) {
-        val url = URL(fileUrl)
-        val conn = (url.openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 15_000
-            readTimeout = 60_000
-            authHeader()?.let { setRequestProperty("Authorization", it) }
-        }
-        val code = conn.responseCode
-        if (code !in 200..299) {
-            throw IllegalStateException("WebDAV GET HTTP $code")
-        }
-        val tmp = File(target.parentFile, target.name + ".part")
-        conn.inputStream.use { input ->
-            FileOutputStream(tmp).use { out ->
-                input.copyTo(out, bufferSize = 64 * 1024)
+    fun downloadToFile(fileUrl: String, target: File) = download(fileUrl, target, false)
+
+    fun download(fileUrl: String, target: File, revalidate: Boolean) {
+        val builder = Request.Builder().url(fileUrl)
+        val tagFile = File(target.path + ".etag")
+        val cached = revalidate && target.length() > 0 && tagFile.isFile &&
+            (target.extension != "zip" || runCatching { java.util.zip.ZipFile(target).use { } }.isSuccess)
+        val tag = if (cached) tagFile.readText() else ""
+        if (tag.isNotEmpty()) builder.header("If-None-Match", tag)
+        execute(builder.build()) { response ->
+            if (response.code == 304) {
+                check(tag.isNotEmpty() && target.isFile) { "WebDAV 缓存已失效" }
+                return@execute
+            }
+            val tmp = File.createTempFile("dav", ".part", target.parentFile)
+            try {
+                val body = checkNotNull(response.body)
+                FileOutputStream(tmp).use { out -> body.byteStream().copyTo(out, 64 * 1024) }
+                check(tmp.length() > 0) { "WebDAV 文件为空" }
+                if (revalidate && target.extension == "zip") java.util.zip.ZipFile(tmp).use { }
+                if (revalidate) tagFile.delete()
+                check(tmp.renameTo(target)) { "WebDAV 缓存写入失败" }
+                if (revalidate) response.header("ETag")?.let { tagFile.writeText(it) }
+            } finally {
+                tmp.delete()
             }
         }
-        if (target.exists()) target.delete()
-        tmp.renameTo(target)
     }
 
     private fun parseMultiStatus(requestUrl: URL, input: InputStream): List<WebDavEntry> {
@@ -88,13 +118,15 @@ class WebDavClient(
         var currentCollection = false
         var currentTag = ""
 
-        val reqPath = requestUrl.path.trimEnd('/')
+        val reqPath = requestUrl.toString().toHttpUrl().pathSegments.dropLastWhile { it.isEmpty() }
+        var multiStatus = false
         var event = parser.eventType
         while (event != XmlPullParser.END_DOCUMENT) {
             when (event) {
                 XmlPullParser.START_TAG -> {
                     val tag = parser.name.substringAfter(':').lowercase()
                     currentTag = tag
+                    if (tag == "multistatus") multiStatus = true
                     if (tag == "response") {
                         inResponse = true
                         currentHref = ""
@@ -122,11 +154,11 @@ class WebDavClient(
                     if (tag == "response" && inResponse) {
                         inResponse = false
                         val resolved = URL(requestUrl, currentHref)
-                        val resolvedPath = resolved.path.trimEnd('/')
-                        if (resolvedPath != reqPath) {
+                        val normalized = resolved.toString().toHttpUrl()
+                        val path = normalized.pathSegments.dropLastWhile { it.isEmpty() }
+                        if (path != reqPath && sameServer(normalized)) {
                             val rawName = currentDisplay.ifBlank {
-                                val seg = resolvedPath.substringAfterLast('/')
-                                runCatching { URLDecoder.decode(seg, "UTF-8") }.getOrDefault(seg)
+                                path.lastOrNull().orEmpty()
                             }
                             if (rawName.isNotBlank()) {
                                 entries.add(
@@ -145,6 +177,7 @@ class WebDavClient(
             }
             event = parser.next()
         }
-        return entries
+        check(multiStatus) { "未收到 WebDAV 目录响应，请检查服务器地址" }
+        return entries.distinctBy { it.href }
     }
 }

@@ -25,7 +25,8 @@
 
 ### 2. 多来源本地/云端仓库与格式支持
 - **本地目录 (SAF)**：通过 Android Storage Access Framework (`OpenDocumentTree`) 持久化授权访问内置存储与 SD 卡目录，支持自定义封面文件名、在相册屏蔽扫描 (`.nomedia`)。
-- **WebDAV 网盘仓库**：内置轻量级 WebDAV 客户端，支持 Basic 认证连接测试与远程浏览扫描。
+- **WebDAV 网盘仓库**：Android 支持 Basic 认证、远程扫描与阅读。Windows 当前支持保存配置和测试连接。
+- **书库与续读**：Android 重扫遇到暂时无法读取的书时保留原有记录。恢复文件或网络后可重新扫描。Windows 连续滚动会保存页码与页内位置。
 - **多格式解析引擎**：
   - 图片文件夹 (`jpg` / `jpeg` / `png` / `webp` / `bmp` / `gif`)
   - 压缩包漫画 (`ZIP` / `CBZ` / `EPUB`)
@@ -87,6 +88,7 @@ koma-comic/
 
 #### 环境要求
 - Windows 10 / 11 (x64)，内置 .NET Framework 4.x 与 Microsoft Edge WebView2 运行时
+- 构建时需要 Python 3 和 Pillow 生成图标。
 
 #### 一键构建便携版
 ```powershell
@@ -95,7 +97,9 @@ powershell -ExecutionPolicy Bypass -File windows/build-windows.ps1
 gradle assembleWindows
 ```
 输出目录：`build/windows/KomaComic-windows-x64/KomaComic.exe`  
-发布压缩包：`build/release/KomaComic-v1.5.7-windows-x64.zip`
+发布压缩包：`build/release/KomaComic-v1.5.8-windows-x64.zip`
+
+打包与运行目录分离。Windows 打包脚本会保留便携版的 `data`，并将其排除在发布包之外。长期使用请解压到 `build` 之外的独立目录，以便安全清理构建产物。
 
 ---
 
