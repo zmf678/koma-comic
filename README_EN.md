@@ -44,7 +44,9 @@
 
 ### 4. Translation and Appearance
 
-Choose a local wallpaper and optionally enable the translucent glass material in Settings.
+Enable Liquid Glass in Settings under Appearance. It is off on fresh installs and respects your previous choice on upgrade. Cover titles sit below the artwork. Floating navigation follows the scrolling content, and the page number and translation button adjust their text color to the underlying page.
+
+For UI changes, see the [design guidelines](DESIGN.md) and [Liquid Glass study](docs/liquid-glass/README.md) (in Chinese). The study distinguishes current behavior from proposed changes.
 
 - **Direct API.** On Windows or Android, enter the provider's OpenAI-compatible API address and API key, then fetch the model list or enter a model ID. Enable image input to translate pages with a vision model and render the result on the device. With image input disabled, paste or type the source text in the reader. Reasoning effort defaults to the provider's setting.
 - **Existing translation server.** The server-default option still accepts [manga-image-translator](https://github.com/zyddnys/manga-image-translator) services. Custom text and vision modes still support [manga-translator-ui](https://github.com/hgmzhn/manga-translator-ui) services with per-request model settings.
@@ -101,7 +103,7 @@ powershell -ExecutionPolicy Bypass -File windows/build-windows.ps1
 gradle assembleWindows
 ```
 Portable output: `build/windows/KomaComic-windows-x64/KomaComic.exe`  
-Release archive: `build/release/KomaComic-v1.6.0-windows-x64.zip`
+Release archive: `build/release/KomaComic-v1.6.1-windows-x64.zip`
 
 The Windows build script stages the distribution separately and preserves existing portable data. Extract the ZIP outside the build directory for daily use so that cleaning build outputs will leave your reading history intact.
 

@@ -38,7 +38,7 @@ public class Probe extends Instrumentation {
     Bundle result = new Bundle();
     int code = Activity.RESULT_OK;
     try {
-      if (!"seed".equals(mode) && !"seed158".equals(mode) && !"verify".equals(mode)
+      if (!"seed".equals(mode) && !"seed158".equals(mode) && !"checkSeed".equals(mode) && !"verify".equals(mode)
           && !"fresh".equals(mode))
         throw new IllegalArgumentException("Use an empty emulator and specify mode");
       waitForIdleSync();
@@ -49,9 +49,17 @@ public class Probe extends Instrumentation {
       log("database version=" + schema);
       if ("seed".equals(mode) || "seed158".equals(mode)) {
         check(schema == ("seed".equals(mode) ? 6 : 7), "upgrade seed schema");
+        context.getPrefs().setGlassMaterial(true);
+        // Instrumentation may finish before SharedPreferences.apply() reaches disk.
+        check(context.getSharedPreferences("ark_prefs", Context.MODE_PRIVATE).edit().commit(),
+            "flush pending glass preference before process exit");
         migration(db, true);
+      } else if ("checkSeed".equals(mode)) {
+        check(context.getPrefs().getGlassMaterial(), "old app reloads glass preference from disk");
       } else {
-        check(schema == 7, "v1.6.0 schema");
+        check(schema == 7, "database schema 7");
+        check(context.getPrefs().getGlassMaterial() == "verify".equals(mode),
+            "verify".equals(mode) ? "upgrade preserves glass preference" : "fresh install defaults to classic");
         if ("verify".equals(mode))
           migration(db, false);
         db.onUpgrade(db.getWritableDatabase(), 6, 7);

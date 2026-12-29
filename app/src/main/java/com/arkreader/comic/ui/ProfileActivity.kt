@@ -17,7 +17,6 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.graphics.drawable.RoundedBitmapDrawableFactory
 import androidx.lifecycle.lifecycleScope
 import com.arkreader.comic.ArkReaderApp
 import com.arkreader.comic.R
@@ -36,31 +35,18 @@ import java.time.temporal.TemporalAdjusters
 
 internal fun ImageView.showProfileAvatar() {
     val density = resources.displayMetrics.density
-    val keepGlassRing = background is LiquidGlassDrawable
-    if (!keepGlassRing) {
-        background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(context.getColor(R.color.surface_card))
-            setStroke((1f * density).toInt().coerceAtLeast(1), context.getColor(R.color.surface_border))
-        }
+    background = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(context.getColor(R.color.surface_card))
+        setStroke(density.toInt().coerceAtLeast(1), context.getColor(R.color.surface_border))
     }
     clipToOutline = true
     val file = File(context.filesDir, "profile-avatar.jpg")
     val bitmap = if (file.exists()) BitmapFactory.decodeFile(file.absolutePath) else null
     if (bitmap != null) {
-        // Leave a 3dp circular Liquid Glass ring around the avatar when glass is active (matching Windows PC)
-        val ringPad = if (keepGlassRing) (3f * density).toInt() else 0
-        setPadding(ringPad, ringPad, ringPad, ringPad)
+        setPadding(0, 0, 0, 0)
         scaleType = ImageView.ScaleType.CENTER_CROP
-        if (keepGlassRing) {
-            val rounded = RoundedBitmapDrawableFactory.create(resources, bitmap).apply {
-                isCircular = true
-                setAntiAlias(true)
-            }
-            setImageDrawable(rounded)
-        } else {
-            setImageBitmap(bitmap)
-        }
+        setImageBitmap(bitmap)
     } else {
         val padding = (density * 9f).toInt()
         setPadding(padding, padding, padding, padding)
@@ -115,9 +101,6 @@ class ProfileActivity : AppCompatActivity() {
         val account = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         avatar = ImageView(this).apply {
             contentDescription = "头像"
-            if (ArkReaderApp.instance.prefs.glassMaterial) {
-                applyLiquidGlass(wallpaper, LiquidGlassPreset.FLOATING_DOCK, 25f, interactiveElastic = true, elevationDp = 5f)
-            }
             showProfileAvatar()
         }
         account.addView(avatar, LinearLayout.LayoutParams(dp(50), dp(50)).apply { marginEnd = dp(14) })

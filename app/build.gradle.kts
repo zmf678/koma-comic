@@ -11,11 +11,18 @@ android {
         applicationId = "com.arkreader.comic"
         minSdk = 28
         targetSdk = 34
-        versionCode = 19
-        versionName = "1.6.0"
+        versionCode = 20
+        versionName = "1.6.1"
     }
 
     buildTypes {
+        // Separate data and FileProvider authority for local visual comparisons.
+        create("glassPreview") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".glasspreview"
+            versionNameSuffix = "-glass-preview"
+            matchingFallbacks += listOf("debug")
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(

@@ -25,16 +25,6 @@
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintTop_toTopOf="parent" />
 
-        <!-- Top specular glass sheen matching Windows Liquid Glass showcase card -->
-        <View
-            android:id="@+id/viewTopGlint"
-            android:layout_width="0dp"
-            android:layout_height="36dp"
-            android:importantForAccessibility="no"
-            app:layout_constraintEnd_toEndOf="@id/ivCover"
-            app:layout_constraintStart_toStartOf="@id/ivCover"
-            app:layout_constraintTop_toTopOf="@id/ivCover" />
-
         <!-- Top-left gold favorite star badge -->
         <TextView
             android:id="@+id/tvFavBadge"
@@ -69,17 +59,15 @@
             app:layout_constraintEnd_toEndOf="@id/ivCover"
             app:layout_constraintTop_toTopOf="@id/ivCover" />
 
-        <!-- Floating Liquid Glass caption (glass mode) or clean below-cover caption (classic mode) -->
         <LinearLayout
             android:id="@+id/captionBox"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginHorizontal="6dp"
-            android:layout_marginBottom="6dp"
             android:orientation="vertical"
             android:paddingHorizontal="9dp"
             android:paddingVertical="6dp"
-            app:layout_constraintBottom_toBottomOf="@id/ivCover"
+            app:layout_constraintTop_toBottomOf="@id/ivCover"
+            app:layout_constraintBottom_toBottomOf="parent"
             app:layout_constraintEnd_toEndOf="parent"
             app:layout_constraintStart_toStartOf="parent">
 

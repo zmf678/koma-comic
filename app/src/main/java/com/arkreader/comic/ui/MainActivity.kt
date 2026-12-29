@@ -1,7 +1,6 @@
 package com.arkreader.comic.ui
 
 import android.content.Intent
-import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.drawable.GradientDrawable
 import android.hardware.biometrics.BiometricPrompt
@@ -25,7 +24,6 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
-import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.core.os.BundleCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -155,8 +153,8 @@ class MainActivity : AppCompatActivity() {
                 else -> Unit
             }
         },
-        loadLocalCover = { key, iv, onReady -> loadLocalCoverAsync(key, iv, onReady) },
-        loadOnlineCover = { url, headers, iv, onReady -> loadOnlineCoverAsync(url, headers, iv, onReady) },
+        loadLocalCover = ::loadLocalCoverAsync,
+        loadOnlineCover = ::loadOnlineCoverAsync,
         cancelCover = { iv -> coverJobs.remove(iv)?.cancel() }
     )
 
@@ -209,7 +207,7 @@ class MainActivity : AppCompatActivity() {
         val isPhone = binding.bottomNav != null
         val padH = if (isPhone) 10.dp else 14.dp
         val padBottom = if (isPhone) 104.dp else 88.dp
-        binding.floatingHeader.addOnLayoutChangeListener { v, _, top, _, bottom, _, oldTop, _, oldBottom ->
+        binding.floatingHeader.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
             val h = bottom - top
             if (h > 0 && h != (oldBottom - oldTop) || binding.rvComics.paddingTop != h + 4.dp) {
                 binding.rvComics.setPadding(padH, h + 4.dp, padH, padBottom)
@@ -225,7 +223,18 @@ class MainActivity : AppCompatActivity() {
         rememberSourceFeed()
     }
 
+    private val glassTouch = GlassTouch()
+
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        if (::binding.isInitialized && binding.libraryScene.enabledGlass) {
+            glassTouch.dispatch(ev, binding.headerTools, binding.searchPill, binding.bottomNav,
+                binding.navRail, binding.btnRailSettings, binding.browseBar)
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
     override fun onPause() {
+        glassTouch.clear()
         rememberSourceFeed()
         super.onPause()
     }
@@ -243,16 +252,20 @@ class MainActivity : AppCompatActivity() {
             binding.panelSettings.root
         )
         binding.navRail?.let { rail -> applyFloatingDock(rail, binding.btnRailSettings, binding.libraryWallpaper) }
+        binding.libraryScene.bindLibrary(binding.libraryWallpaper, binding.rvComics, binding.floatingHeader, binding.bottomNav)
         applyMainGlassChrome(
-            binding.libraryWallpaper,
-            binding.searchPill,
-            binding.browseBar,
-            binding.bottomNav,
-            binding.profileButton
+            binding.libraryScene, binding.searchPill, binding.browseBar,
+            binding.bottomNav, binding.headerTools
         )
-        binding.btnTopRefresh.applyGlassActionPill(binding.libraryWallpaper, 18f)
-        binding.btnTopGrid.applyGlassActionPill(binding.libraryWallpaper, 18f)
-        // Call showProfileAvatar AFTER applyMainGlassChrome so circular avatar sits cleanly inside glass ring
+        if (binding.libraryScene.enabledGlass) {
+            binding.bottomNav?.applyNavigationInk()
+            binding.navRail?.applyNavigationInk(currentNavMode == NAV_SETTINGS || currentNavMode == NAV_WAREHOUSE)
+            binding.fabContinue.apply {
+                shapeAppearanceModel = shapeAppearanceModel.toBuilder().setAllCornerSizes(30f * resources.displayMetrics.density).build()
+                backgroundTintList = android.content.res.ColorStateList.valueOf(context.getColor(R.color.surface_card))
+                imageTintList = android.content.res.ColorStateList.valueOf(context.getColor(R.color.accent_blue))
+            }
+        }
         binding.profileButton.showProfileAvatar()
 
         relockQuickShelvesIfNeeded()
@@ -290,8 +303,9 @@ class MainActivity : AppCompatActivity() {
     private fun syncNavigationSelection(mode: Int) {
         val selected = selectedMenuIdForMode(mode)
         val settings = selected == R.id.menu_settings
-        binding.navRail?.setItemActiveIndicatorEnabled(!settings)
+        binding.navRail?.setItemActiveIndicatorEnabled(!settings && !binding.libraryScene.enabledGlass)
         if (!settings) binding.navRail?.menu?.findItem(selected)?.isChecked = true
+        if (binding.libraryScene.enabledGlass) binding.navRail?.applyNavigationInk(settings)
         binding.btnRailSettings?.isSelected = settings
         (binding.btnRailSettings?.background as? LiquidGlassDrawable)?.setSelectedGlow(settings)
         binding.bottomNav?.menu?.findItem(selected)?.isChecked = true
@@ -299,13 +313,16 @@ class MainActivity : AppCompatActivity() {
 
     private fun applyNavModePanels(mode: Int) {
         val showComics = mode == NAV_HOME || mode == NAV_BOOKSHELF || mode == NAV_FAVORITES
-        binding.localShelfHeader.visibility = if (mode == NAV_BOOKSHELF) View.VISIBLE else View.GONE
+        binding.localShelfHeader.visibility = if (mode == NAV_BOOKSHELF && !binding.libraryScene.enabledGlass)
+            View.VISIBLE else View.GONE
         binding.chipScroll.visibility = if (mode == NAV_FAVORITES) View.GONE else View.VISIBLE
         binding.tvSectionTitle.visibility = if (mode == NAV_FAVORITES) View.VISIBLE else View.GONE
         binding.panelComics.visibility = if (showComics) View.VISIBLE else View.GONE
+        binding.floatingHeader.visibility = binding.panelComics.visibility
         binding.panelWarehouse.root.visibility = if (mode == NAV_WAREHOUSE) View.VISIBLE else View.GONE
         binding.panelSettings.root.visibility = if (mode == NAV_SETTINGS) View.VISIBLE else View.GONE
-        binding.fabContinue.visibility = if (showComics) View.VISIBLE else View.GONE
+        val showResume = showComics && (!binding.libraryScene.enabledGlass || app.db.getMostRecentComic() != null)
+        binding.fabContinue.visibility = if (showResume) View.VISIBLE else View.GONE
         comicAdapter.setHideFavBadge(mode == NAV_FAVORITES)
     }
 
@@ -852,7 +869,9 @@ class MainActivity : AppCompatActivity() {
             app.db.getComicsForHome(localTabMode, 0L, unlockedShelfIds, currentQuery, app.prefs.sortType)
         }
 
-        comicAdapter.submitList(list.map { DisplayComicItem.Local(it) })
+        val rows = list.map { DisplayComicItem.Local(it) }
+        comicAdapter.submitList(if (binding.libraryScene.enabledGlass && currentNavMode == NAV_BOOKSHELF && rows.isNotEmpty())
+            listOf(DisplayComicItem.Section("本地书架", null)) + rows else rows)
         if (list.isEmpty()) {
             binding.tvEmpty.visibility = View.VISIBLE
             binding.tvEmpty.text = when {
@@ -1521,14 +1540,13 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun loadLocalCoverAsync(comic: Comic, imageView: ImageView, onReady: ((Bitmap?) -> Unit)? = null) {
+    private fun loadLocalCoverAsync(comic: Comic, imageView: ImageView) {
         val cacheKey = comic.coverCacheKey
         coverJobs.remove(imageView)?.cancel()
         val tagVal = "local:$cacheKey"
         imageView.tag = tagVal
         if (cacheKey.isBlank()) {
             imageView.showCoverLoading(false)
-            onReady?.invoke(null)
             return
         }
         // Fast path: memory cache hit -> zero coroutine, zero flash, zero jank!
@@ -1536,7 +1554,6 @@ class MainActivity : AppCompatActivity() {
             imageView.animate().cancel()
             imageView.alpha = 1f
             imageView.setImageBitmap(cached)
-            onReady?.invoke(cached)
             return
         }
         imageView.showCoverLoading(true)
@@ -1544,22 +1561,20 @@ class MainActivity : AppCompatActivity() {
             val bmp: Bitmap? = withContext(Dispatchers.IO) {
                 app.coverCache.libraryCover(this@MainActivity, app.db, comic)
             }
-            if (imageView.tag == tagVal) imageView.finishCover(bmp, onReady)
+            if (imageView.tag == tagVal) imageView.finishCover(bmp)
         }
     }
 
     private fun loadOnlineCoverAsync(
         url: String,
         headers: Map<String, String>,
-        imageView: ImageView,
-        onReady: ((Bitmap?) -> Unit)? = null
+        imageView: ImageView
     ) {
         coverJobs.remove(imageView)?.cancel()
         val tagVal = "url:$url"
         imageView.tag = tagVal
         if (url.isBlank()) {
             imageView.showCoverLoading(false)
-            onReady?.invoke(null)
             return
         }
         // Fast path: memory cache hit -> zero coroutine, zero flash, zero jank!
@@ -1567,7 +1582,6 @@ class MainActivity : AppCompatActivity() {
             imageView.animate().cancel()
             imageView.alpha = 1f
             imageView.setImageBitmap(cached)
-            onReady?.invoke(cached)
             return
         }
         imageView.showCoverLoading(true)
@@ -1575,7 +1589,7 @@ class MainActivity : AppCompatActivity() {
             val (_, bmp) = withContext(Dispatchers.IO) {
                 app.coverCache.getOrDownloadHttpCover(url, headers)
             }
-            if (imageView.tag == tagVal) imageView.finishCover(bmp, onReady)
+            if (imageView.tag == tagVal) imageView.finishCover(bmp)
         }
     }
 
@@ -1597,8 +1611,8 @@ class MainActivity : AppCompatActivity() {
 private class ComicAdapter(
     private val onClick: (DisplayComicItem) -> Unit,
     private val onLongClick: (DisplayComicItem) -> Unit,
-    private val loadLocalCover: (Comic, ImageView, ((Bitmap?) -> Unit)?) -> Unit,
-    private val loadOnlineCover: (String, Map<String, String>, ImageView, ((Bitmap?) -> Unit)?) -> Unit,
+    private val loadLocalCover: (Comic, ImageView) -> Unit,
+    private val loadOnlineCover: (String, Map<String, String>, ImageView) -> Unit,
     private val cancelCover: (ImageView) -> Unit
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
@@ -1701,10 +1715,6 @@ private class ComicAdapter(
                 val b = ItemComicCardBinding.inflate(inflater, parent, false)
                 val density = context.resources.displayMetrics.density
                 // Pre-create reusable drawables once per ViewHolder (zero allocations during scroll)
-                b.viewTopGlint.background = GradientDrawable(
-                    GradientDrawable.Orientation.TOP_BOTTOM,
-                    intArrayOf(0x3EFFFFFF, 0x00FFFFFF)
-                )
                 b.tvFavBadge.background = GradientDrawable().apply {
                     cornerRadius = 10f * density
                     setColor(0xD7F59E0B.toInt())
@@ -1735,45 +1745,30 @@ private class ComicAdapter(
             holder.button.setOnClickListener { onClick(wrapped) }
         } else if (holder is GridVH) {
             val b = holder.binding
-            val ctx = b.root.context
-            val density = ctx.resources.displayMetrics.density
-            val dark = (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-            val glassEnabled = ArkReaderApp.instance.prefs.glassMaterial
-
-            // Configure showcase card chrome (Glass overlay vs Classic below-cover) only when mode changes
-            if (holder.boundGlassMode != glassEnabled) {
-                holder.boundGlassMode = glassEnabled
-                val lp = b.captionBox.layoutParams as ConstraintLayout.LayoutParams
-                if (glassEnabled) {
-                    b.root.strokeWidth = (1.2f * density).toInt().coerceAtLeast(1)
-                    b.root.strokeColor = if (dark) 0x60FFFFFF else 0xECFFFFFF.toInt()
-                    b.root.cardElevation = 3f * density
-                    b.viewTopGlint.visibility = View.VISIBLE
-                    lp.topToBottom = ConstraintLayout.LayoutParams.UNSET
-                    lp.bottomToBottom = R.id.ivCover
-                    val m = (6 * density).toInt()
-                    lp.setMargins(m, 0, m, m)
-                    b.captionBox.setPadding((9 * density).toInt(), (6 * density).toInt(), (9 * density).toInt(), (6 * density).toInt())
+            val glass = ArkReaderApp.instance.prefs.glassMaterial
+            if (holder.boundGlassMode != glass) {
+                holder.boundGlassMode = glass
+                val density = b.root.resources.displayMetrics.density
+                b.root.applyGlassCardStyle(14f)
+                if (glass) {
+                    b.root.strokeWidth = 0
+                    b.root.cardElevation = 0f
+                    b.ivCover.outlineProvider = object : android.view.ViewOutlineProvider() {
+                        override fun getOutline(view: View, outline: android.graphics.Outline) {
+                            outline.setRoundRect(0, 0, view.width, view.height, 13f * density)
+                        }
+                    }
+                    b.ivCover.clipToOutline = true
+                    b.root.setCardBackgroundColor(if (ArkReaderApp.instance.prefs.wallpaperEnabled)
+                        b.root.context.getColor(R.color.surface_card) else android.graphics.Color.TRANSPARENT)
                 } else {
-                    b.root.applyGlassCardStyle(16f)
-                    b.viewTopGlint.visibility = View.GONE
-                    b.captionBox.detachLiquidGlass()
-                    b.captionBox.background = null
-                    b.captionBox.elevation = 0f
-                    lp.bottomToBottom = ConstraintLayout.LayoutParams.UNSET
-                    lp.topToBottom = R.id.ivCover
-                    lp.setMargins(0, 0, 0, 0)
-                    b.captionBox.setPadding((10 * density).toInt(), (8 * density).toInt(), (10 * density).toInt(), (9 * density).toInt())
+                    b.ivCover.clipToOutline = false
                 }
-                b.captionBox.layoutParams = lp
+                val inset = ((if (glass && !ArkReaderApp.instance.prefs.wallpaperEnabled) 3 else 10) * density).toInt()
+                b.captionBox.setPadding(inset, (7 * density).toInt(), inset, (8 * density).toInt())
             }
-
             b.captionBox.visibility = if (onlyShowCover) View.GONE else View.VISIBLE
-            b.tvTitle.maxLines = if (doubleLineTitle || glassEnabled) 2 else 1
-
-            val onCoverReady: ((Bitmap?) -> Unit)? = if (glassEnabled && !onlyShowCover) {
-                { bmp -> b.captionBox.applyCoverCaptionLiquidGlass(bmp, 12.5f) }
-            } else null
+            b.tvTitle.maxLines = if (doubleLineTitle) 2 else 1
 
             when (wrapped) {
                 is DisplayComicItem.Local -> {
@@ -1801,7 +1796,7 @@ private class ComicAdapter(
                     } else {
                         b.tvBadge.visibility = View.GONE
                     }
-                    loadLocalCover(item, b.ivCover, onCoverReady)
+                    loadLocalCover(item, b.ivCover)
                 }
                 is DisplayComicItem.Online -> {
                     val remote = wrapped.remote
@@ -1818,7 +1813,7 @@ private class ComicAdapter(
                     } else {
                         b.tvBadge.visibility = View.GONE
                     }
-                    loadOnlineCover(remote.cover, remote.headers, b.ivCover, onCoverReady)
+                    loadOnlineCover(remote.cover, remote.headers, b.ivCover)
                 }
                 else -> return
             }
@@ -1833,7 +1828,7 @@ private class ComicAdapter(
                     b.tvTitle.text = if (item.unavailable) "暂不可用 · ${item.title}" else item.title
                     val readInfo = if (item.lastReadAt > 0L) "最近: ${dateFormat.format(Date(item.lastReadAt))}" else "未读"
                     b.tvSub.text = "${item.format.name} · ${item.totalChapters} 章节 · $readInfo"
-                    loadLocalCover(item, b.ivCover, null)
+                    loadLocalCover(item, b.ivCover)
                 }
                 is DisplayComicItem.Online -> {
                     val remote = wrapped.remote
@@ -1843,7 +1838,7 @@ private class ComicAdapter(
                         remote.tags.take(3).joinToString(" / ").takeIf { it.isNotEmpty() },
                         remote.description.take(40).takeIf { it.isNotEmpty() }
                     ).joinToString(" · ")
-                    loadOnlineCover(remote.cover, remote.headers, b.ivCover, null)
+                    loadOnlineCover(remote.cover, remote.headers, b.ivCover)
                 }
                 else -> return
             }

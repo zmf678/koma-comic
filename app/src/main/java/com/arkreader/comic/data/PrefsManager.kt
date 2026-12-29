@@ -2,6 +2,7 @@ package com.arkreader.comic.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.arkreader.comic.R
 
 class PrefsManager(context: Context) {
     private val sp: SharedPreferences = context.getSharedPreferences("ark_prefs", Context.MODE_PRIVATE)
@@ -10,8 +11,10 @@ class PrefsManager(context: Context) {
         get() = sp.getString("last_source", "").orEmpty()
         set(value) = sp.edit().putString("last_source", value).apply()
 
+    private val glassDefault = context.resources.getBoolean(R.bool.glass_default)
+
     var glassMaterial: Boolean
-        get() = sp.getBoolean("glass_material", false)
+        get() = sp.getBoolean("glass_material", glassDefault)
         set(value) = sp.edit().putBoolean("glass_material", value).apply()
 
     var wallpaperEnabled: Boolean

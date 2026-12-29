@@ -91,7 +91,7 @@ namespace KomaComic.Windows
 
     internal static class Program
     {
-        internal const string AppVersion = "1.6.0";
+        internal const string AppVersion = "1.6.1";
         internal const string GithubRepoSlug = "zmf678/koma-comic";
 
         [STAThread]
@@ -326,153 +326,21 @@ namespace KomaComic.Windows
                 app.Resources["Brush." + kv.Key] = brush;
             }
 
+            // Content and form fields remain opaque. Only floating navigation samples the scene.
             if (glass)
             {
-                // Luminous ambient canvas so translucent glass layers refract light naturally
-                LinearGradientBrush bgBrush = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 1) };
-                if (dark)
-                {
-                    bgBrush.GradientStops.Add(new GradientStop(Color.FromRgb(10, 15, 28), 0.0));
-                    bgBrush.GradientStops.Add(new GradientStop(Color.FromRgb(15, 23, 42), 0.48));
-                    bgBrush.GradientStops.Add(new GradientStop(Color.FromRgb(19, 27, 48), 1.0));
-                }
-                else
-                {
-                    bgBrush.GradientStops.Add(new GradientStop(Color.FromRgb(240, 245, 253), 0.0));
-                    bgBrush.GradientStops.Add(new GradientStop(Color.FromRgb(234, 241, 252), 0.52));
-                    bgBrush.GradientStops.Add(new GradientStop(Color.FromRgb(243, 239, 251), 1.0));
-                }
-                bgBrush.Freeze();
-                app.Resources["Brush.Bg"] = bgBrush;
-
-                // Clean frosted glass surfaces (crystal white in light mode, deep smoke in dark mode)
-                LinearGradientBrush elevated = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 1) };
-                if (dark)
-                {
-                    elevated.GradientStops.Add(new GradientStop(Color.FromArgb(196, 30, 41, 62), 0.0));
-                    elevated.GradientStops.Add(new GradientStop(Color.FromArgb(172, 19, 27, 43), 1.0));
-                }
-                else
-                {
-                    elevated.GradientStops.Add(new GradientStop(Color.FromArgb(228, 255, 255, 255), 0.0));
-                    elevated.GradientStops.Add(new GradientStop(Color.FromArgb(198, 246, 250, 255), 1.0));
-                }
-                elevated.Freeze();
-                app.Resources["Brush.BgElevated"] = elevated;
-                app.Resources["Brush.InputBg"] = elevated;
-
-                LinearGradientBrush surface = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0.8, 1) };
-                if (dark)
-                {
-                    surface.GradientStops.Add(new GradientStop(Color.FromArgb(176, 36, 49, 74), 0.0));
-                    surface.GradientStops.Add(new GradientStop(Color.FromArgb(152, 23, 33, 52), 1.0));
-                }
-                else
-                {
-                    surface.GradientStops.Add(new GradientStop(Color.FromArgb(224, 255, 255, 255), 0.0));
-                    surface.GradientStops.Add(new GradientStop(Color.FromArgb(196, 242, 247, 255), 1.0));
-                }
-                surface.Freeze();
-                app.Resources["Brush.Surface"] = surface;
-
-                SolidColorBrush surfHover = new SolidColorBrush(dark ? Color.FromArgb(215, 48, 66, 98) : Color.FromArgb(245, 255, 255, 255));
-                surfHover.Freeze();
-                app.Resources["Brush.SurfaceHover"] = surfHover;
-
-                // Diagonal specular rim border for authentic Liquid Glass refraction
-                LinearGradientBrush glassBorder = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 1) };
-                if (dark)
-                {
-                    glassBorder.GradientStops.Add(new GradientStop(Color.FromArgb(98, 255, 255, 255), 0.0));
-                    glassBorder.GradientStops.Add(new GradientStop(Color.FromArgb(28, 255, 255, 255), 0.45));
-                    glassBorder.GradientStops.Add(new GradientStop(Color.FromArgb(62, 130, 186, 255), 1.0));
-                }
-                else
-                {
-                    glassBorder.GradientStops.Add(new GradientStop(Color.FromArgb(242, 255, 255, 255), 0.0));
-                    glassBorder.GradientStops.Add(new GradientStop(Color.FromArgb(120, 210, 224, 244), 0.55));
-                    glassBorder.GradientStops.Add(new GradientStop(Color.FromArgb(175, 184, 210, 245), 1.0));
-                }
-                glassBorder.Freeze();
-                app.Resources["Brush.Border"] = glassBorder;
-
-                LinearGradientBrush accentSoft = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 1) };
-                if (dark)
-                {
-                    accentSoft.GradientStops.Add(new GradientStop(Color.FromArgb(118, 56, 163, 255), 0.0));
-                    accentSoft.GradientStops.Add(new GradientStop(Color.FromArgb(72, 32, 102, 196), 1.0));
-                }
-                else
-                {
-                    accentSoft.GradientStops.Add(new GradientStop(Color.FromArgb(215, 226, 242, 255), 0.0));
-                    accentSoft.GradientStops.Add(new GradientStop(Color.FromArgb(182, 204, 229, 255), 1.0));
-                }
-                accentSoft.Freeze();
-                app.Resources["Brush.AccentSoft"] = accentSoft;
-
-                LinearGradientBrush accentGrad = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0.8, 1) };
-                accentGrad.GradientStops.Add(new GradientStop(dark ? Color.FromRgb(72, 174, 255) : Color.FromRgb(46, 146, 255), 0.0));
-                accentGrad.GradientStops.Add(new GradientStop(dark ? Color.FromRgb(36, 130, 238) : Color.FromRgb(22, 114, 228), 1.0));
-                accentGrad.Freeze();
-                app.Resources["Brush.Accent"] = accentGrad;
+                app.Resources["Brush.Bg"] = new SolidColorBrush(dark
+                    ? Color.FromRgb(18, 20, 25) : Color.FromRgb(247, 248, 251));
+                app.Resources["Brush.TextMuted"] = new SolidColorBrush(dark
+                    ? Color.FromRgb(200, 207, 220) : Color.FromRgb(56, 64, 78));
             }
 
-            // Floating Dock & Glass Capsule resources
-            LinearGradientBrush navGlass = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 1) };
-            if (dark)
-            {
-                navGlass.GradientStops.Add(new GradientStop(Color.FromArgb(glass ? (byte)204 : (byte)228, 34, 46, 70), 0.0));
-                navGlass.GradientStops.Add(new GradientStop(Color.FromArgb(glass ? (byte)176 : (byte)216, 18, 26, 42), 1.0));
-            }
-            else
-            {
-                navGlass.GradientStops.Add(new GradientStop(Color.FromArgb(glass ? (byte)224 : (byte)244, 255, 255, 255), 0.0));
-                navGlass.GradientStops.Add(new GradientStop(Color.FromArgb(glass ? (byte)188 : (byte)236, 240, 246, 255), 1.0));
-            }
-            navGlass.Freeze();
-            app.Resources["Brush.NavGlass"] = navGlass;
-
-            LinearGradientBrush navRim = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 1) };
-            if (dark)
-            {
-                navRim.GradientStops.Add(new GradientStop(Color.FromArgb(128, 255, 255, 255), 0.0));
-                navRim.GradientStops.Add(new GradientStop(Color.FromArgb(34, 255, 255, 255), 0.45));
-                navRim.GradientStops.Add(new GradientStop(Color.FromArgb(78, 128, 190, 255), 1.0));
-            }
-            else
-            {
-                navRim.GradientStops.Add(new GradientStop(Color.FromArgb(250, 255, 255, 255), 0.0));
-                navRim.GradientStops.Add(new GradientStop(Color.FromArgb(140, 214, 228, 248), 0.55));
-                navRim.GradientStops.Add(new GradientStop(Color.FromArgb(190, 178, 208, 246), 1.0));
-            }
-            navRim.Freeze();
-            app.Resources["Brush.NavGlassRim"] = navRim;
-
-            LinearGradientBrush navSel = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 1) };
-            if (dark)
-            {
-                navSel.GradientStops.Add(new GradientStop(Color.FromArgb(148, 66, 158, 255), 0.0));
-                navSel.GradientStops.Add(new GradientStop(Color.FromArgb(98, 36, 102, 198), 1.0));
-            }
-            else
-            {
-                navSel.GradientStops.Add(new GradientStop(Color.FromArgb(236, 224, 241, 255), 0.0));
-                navSel.GradientStops.Add(new GradientStop(Color.FromArgb(210, 194, 224, 255), 1.0));
-            }
-            navSel.Freeze();
-            app.Resources["Brush.NavGlassSelected"] = navSel;
-
-            LinearGradientBrush sheen = new LinearGradientBrush { StartPoint = new Point(0.5, 0), EndPoint = new Point(0.5, 1) };
-            sheen.GradientStops.Add(new GradientStop(dark ? Color.FromArgb(44, 255, 255, 255) : Color.FromArgb(150, 255, 255, 255), 0.0));
-            sheen.GradientStops.Add(new GradientStop(Color.FromArgb(0, 255, 255, 255), 0.52));
-            sheen.Freeze();
-            app.Resources["Brush.GlassSheen"] = sheen;
-
-            SolidColorBrush cardSurface = new SolidColorBrush(glass
-                ? (dark ? Color.FromArgb(164, 20, 29, 46) : Color.FromArgb(204, 255, 255, 255))
-                : (dark ? Color.FromRgb(23, 29, 39) : Color.FromRgb(255, 255, 255)));
-            cardSurface.Freeze();
-            app.Resources["Brush.CardSurface"] = cardSurface;
+            app.Resources["Brush.NavActive"] = new SolidColorBrush(dark
+                ? Color.FromRgb(177, 216, 255) : Color.FromRgb(6, 61, 145));
+            app.Resources["Brush.NavGlassRim"] = app.Resources["Brush.Border"];
+            app.Resources["Brush.NavGlassSelected"] = new SolidColorBrush(dark
+                ? Color.FromArgb(55, 117, 177, 255) : Color.FromArgb(34, 25, 108, 221));
+            app.Resources["Brush.CardSurface"] = app.Resources["Brush.BgElevated"];
 
             SolidColorBrush favActiveBg = new SolidColorBrush(dark ? Color.FromArgb(72, 255, 190, 61) : Color.FromArgb(46, 245, 158, 11));
             favActiveBg.Freeze();
@@ -489,35 +357,10 @@ namespace KomaComic.Windows
 
         private static void ApplyGlassScrollBarResources(Application app, bool dark, bool glass)
         {
-            // Floating frameless Liquid Glass ScrollBar thumb brushes (no boxy Win95 gutter or arrow buttons)
-            LinearGradientBrush thumbIdle = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 1) };
-            LinearGradientBrush thumbHover = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 1) };
-            LinearGradientBrush thumbRim = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 1) };
-
-            if (dark)
-            {
-                thumbIdle.GradientStops.Add(new GradientStop(Color.FromArgb(glass ? (byte)172 : (byte)132, 178, 214, 255), 0.0));
-                thumbIdle.GradientStops.Add(new GradientStop(Color.FromArgb(glass ? (byte)122 : (byte)98, 96, 148, 224), 1.0));
-                thumbHover.GradientStops.Add(new GradientStop(Color.FromArgb(236, 158, 212, 255), 0.0));
-                thumbHover.GradientStops.Add(new GradientStop(Color.FromArgb(216, 64, 152, 255), 1.0));
-                thumbRim.GradientStops.Add(new GradientStop(Color.FromArgb(210, 255, 255, 255), 0.0));
-                thumbRim.GradientStops.Add(new GradientStop(Color.FromArgb(128, 118, 194, 255), 1.0));
-            }
-            else
-            {
-                thumbIdle.GradientStops.Add(new GradientStop(Color.FromArgb(glass ? (byte)176 : (byte)138, 134, 176, 232), 0.0));
-                thumbIdle.GradientStops.Add(new GradientStop(Color.FromArgb(glass ? (byte)136 : (byte)106, 78, 128, 198), 1.0));
-                thumbHover.GradientStops.Add(new GradientStop(Color.FromArgb(232, 74, 160, 255), 0.0));
-                thumbHover.GradientStops.Add(new GradientStop(Color.FromArgb(214, 38, 118, 228), 1.0));
-                thumbRim.GradientStops.Add(new GradientStop(Color.FromArgb(248, 255, 255, 255), 0.0));
-                thumbRim.GradientStops.Add(new GradientStop(Color.FromArgb(182, 84, 148, 232), 1.0));
-            }
-            thumbIdle.Freeze();
-            thumbHover.Freeze();
-            thumbRim.Freeze();
-            app.Resources["Brush.ScrollThumb"] = thumbIdle;
-            app.Resources["Brush.ScrollThumbHover"] = thumbHover;
-            app.Resources["Brush.ScrollThumbRim"] = thumbRim;
+            app.Resources["Brush.ScrollThumb"] = new SolidColorBrush(dark
+                ? Color.FromArgb(124, 236, 240, 248) : Color.FromArgb(109, 31, 38, 48));
+            app.Resources["Brush.ScrollThumbHover"] = app.Resources["Brush.TextMuted"];
+            app.Resources["Brush.ScrollThumbRim"] = Brushes.Transparent;
 
             if (!app.Resources.Contains(typeof(ScrollBar)))
             {
@@ -633,7 +476,7 @@ namespace KomaComic.Windows
                 "<Track.Thumb>" +
                 "<Thumb Cursor='Hand' FocusVisualStyle='{x:Null}'>" +
                 "<Thumb.Template><ControlTemplate TargetType='Thumb'>" +
-                "<Border x:Name='knob' Width='16' Height='16' CornerRadius='8' Background='White' BorderBrush='#B493C5FD' BorderThickness='1.5'>" +
+                "<Border x:Name='knob' Width='16' Height='16' CornerRadius='8' Background='White' BorderBrush='#337E828B' BorderThickness='1'>" +
                 "<Border.Effect><DropShadowEffect Color='Black' BlurRadius='8' ShadowDepth='1' Opacity='0.45'/></Border.Effect>" +
                 "</Border>" +
                 "<ControlTemplate.Triggers>" +
@@ -641,6 +484,11 @@ namespace KomaComic.Windows
                 "<Setter TargetName='knob' Property='Width' Value='19'/>" +
                 "<Setter TargetName='knob' Property='Height' Value='19'/>" +
                 "<Setter TargetName='knob' Property='CornerRadius' Value='9.5'/>" +
+                "</Trigger><Trigger Property='IsDragging' Value='True'>" +
+                "<Setter TargetName='knob' Property='Width' Value='24'/>" +
+                "<Setter TargetName='knob' Property='Height' Value='20'/>" +
+                "<Setter TargetName='knob' Property='CornerRadius' Value='10'/>" +
+                "<Setter TargetName='knob' Property='Background' Value='#DBFFFFFF'/>" +
                 "</Trigger></ControlTemplate.Triggers>" +
                 "</ControlTemplate></Thumb.Template></Thumb>" +
                 "</Track.Thumb>" +
@@ -3695,7 +3543,7 @@ namespace KomaComic.Windows
         private TransformGroup _readerGhostTransformGroup;
         private TranslateTransform _readerGhostSlideTransform;
         private ScaleTransform _readerGhostAnimScale;
-        private Border _readerTopBar;
+        private LiquidGlassSurface _readerTopBar;
         private TranslateTransform _readerTopTranslate;
         private TranslateTransform _readerBottomTranslate;
         private TranslateTransform _readerDrawerTranslate;
@@ -3725,7 +3573,7 @@ namespace KomaComic.Windows
         private TextBlock _readerSeekText;
         private LiquidGlassSurface _readerPageBadge;
         private TextBlock _readerPageBadgeText;
-        private LiquidGlassSurface _readerLoadingBox;
+        private Border _readerLoadingBox;
         private TextBlock _readerLoadMessage;
         private Button _readerRetryButton;
         private Action _readerRetry;
@@ -3769,7 +3617,7 @@ namespace KomaComic.Windows
         private WindowStyle _prevWinStyle = WindowStyle.SingleBorderWindow;
 
         // Toast
-        private LiquidGlassSurface _toastBorder;
+        private Border _toastBorder;
         private TextBlock _toastText;
         private System.Windows.Threading.DispatcherTimer _toastTimer;
 
@@ -3834,7 +3682,7 @@ namespace KomaComic.Windows
             Grid outer = new Grid();
 
             // Stage 1: Backdrop Layer (Background + Ambient Luminous Orbs + Wallpaper)
-            // Sampled directly (depth-1, zero nested VisualBrush) by Floating Left Dock & Toast.
+            // The side rail occupies its own column over this background.
             _backdropStage = new Grid { IsHitTestVisible = false };
             _backdropStage.SetResourceReference(Panel.BackgroundProperty, "Brush.Bg");
 
@@ -3872,11 +3720,13 @@ namespace KomaComic.Windows
             _readerOverlay.Visibility = Visibility.Collapsed;
             outer.Children.Add(_readerOverlay);
 
-            // Stage 5: Liquid Glass Toast Notification
+            // Toast text is anchored to the window, never sampled from another tab.
             _toastText = new TextBlock { Foreground = Brushes.White, FontSize = 13 };
-            _toastBorder = new LiquidGlassSurface(_backdropStage, LiquidGlassPreset.SubtlePill, 14, true, false)
+            _toastBorder = new Border
             {
-                ContentPadding = new Thickness(16, 10, 16, 10),
+                Background = new SolidColorBrush(Color.FromArgb(238, 25, 28, 35)),
+                CornerRadius = new CornerRadius(16),
+                Padding = new Thickness(16, 10, 16, 10),
                 HorizontalAlignment = HorizontalAlignment.Right,
                 VerticalAlignment = VerticalAlignment.Bottom,
                 Margin = new Thickness(0, 0, 26, 26),
@@ -3943,12 +3793,9 @@ namespace KomaComic.Windows
             System.Windows.Automation.AutomationProperties.SetName(_profileDockButton, "打开个人页");
             _profileDockButton.Content = BuildAvatar(44);
             _profileDockButton.Click += delegate { SwitchMainTab(5); };
-            LiquidGlassSurface profilePlate = MakeDockPlate(_profileDockButton, 24, true);
-            profilePlate.Width = 50;
-            profilePlate.Height = 50;
-            profilePlate.VerticalAlignment = VerticalAlignment.Top;
-            profilePlate.HorizontalAlignment = HorizontalAlignment.Center;
-            rail.Children.Add(profilePlate);
+            _profileDockButton.VerticalAlignment = VerticalAlignment.Top;
+            _profileDockButton.HorizontalAlignment = HorizontalAlignment.Center;
+            rail.Children.Add(_profileDockButton);
 
             StackPanel dock = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
             StackPanel destinations = new StackPanel();
@@ -4020,7 +3867,7 @@ namespace KomaComic.Windows
                 if (i == idx || idx == 4 && i == 3)
                 {
                     b.SetResourceReference(Control.BackgroundProperty, "Brush.NavGlassSelected");
-                    b.SetResourceReference(Control.ForegroundProperty, "Brush.Text");
+                    b.SetResourceReference(Control.ForegroundProperty, "Brush.NavActive");
                 }
                 else
                 {
@@ -4097,6 +3944,14 @@ namespace KomaComic.Windows
 
             _homeFeedScroll.Content = feedStack;
             homeBackdrop.Children.Add(_homeFeedScroll);
+            var scrollEdge = new Border { VerticalAlignment = VerticalAlignment.Top,
+                IsHitTestVisible = false, Opacity = 0 };
+            scrollEdge.SetResourceReference(Border.BackgroundProperty, "Brush.Bg");
+            scrollEdge.OpacityMask = new LinearGradientBrush(Colors.Black, Colors.Transparent, 90);
+            homeBackdrop.Children.Add(scrollEdge);
+            _homeFeedScroll.ScrollChanged += delegate {
+                scrollEdge.Opacity = _services.GlassMaterial ? Math.Min(.62, Math.Max(0, _homeFeedScroll.VerticalOffset / 48.0)) : 0;
+            };
             g.Children.Add(homeBackdrop);
 
             // Layer 1: Floating Liquid Glass Header (Search Bar + Unified Browse Bar)
@@ -4105,6 +3960,7 @@ namespace KomaComic.Windows
             {
                 if (floatingHeader.ActualHeight > 20)
                 {
+                    scrollEdge.Height = floatingHeader.ActualHeight;
                     feedStack.Margin = new Thickness(0, floatingHeader.ActualHeight + 2, 0, 0);
                 }
             };
@@ -4155,8 +4011,7 @@ namespace KomaComic.Windows
 
             _btnSearch.Click += delegate (object s, RoutedEventArgs e) { SubmitHomeSearch(); };
 
-            StackPanel rightBtns = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(12, 0, 0, 0) };
-            Grid.SetColumn(rightBtns, 1);
+            StackPanel rightBtns = new StackPanel { Orientation = Orientation.Horizontal };
             Button btnRefresh = new Button
             {
                 Content = "↻ 刷新", FontSize = 13, FontWeight = FontWeights.SemiBold,
@@ -4166,12 +4021,6 @@ namespace KomaComic.Windows
             };
             btnRefresh.SetResourceReference(Control.ForegroundProperty, "Brush.Text");
             btnRefresh.Click += delegate (object s, RoutedEventArgs e) { LoadActiveFeedAsync(1); };
-            LiquidGlassSurface refreshGlass = new LiquidGlassSurface(homeBackdrop, LiquidGlassPreset.SubtlePill, 18, false, true)
-            {
-                Margin = new Thickness(0, 0, 8, 0),
-                Child = btnRefresh
-            };
-
             Button btnDensity = new Button
             {
                 Content = "⊞ 网格", FontSize = 13, FontWeight = FontWeights.SemiBold,
@@ -4186,13 +4035,17 @@ namespace KomaComic.Windows
                 _services.SaveState();
                 LoadActiveFeedAsync(1);
             };
-            LiquidGlassSurface densityGlass = new LiquidGlassSurface(homeBackdrop, LiquidGlassPreset.SubtlePill, 18, false, true)
+            btnRefresh.ClearValue(Control.FocusVisualStyleProperty);
+            btnDensity.ClearValue(Control.FocusVisualStyleProperty);
+            rightBtns.Margin = new Thickness(3);
+            rightBtns.Children.Add(btnRefresh);
+            rightBtns.Children.Add(btnDensity);
+            var toolGroup = new LiquidGlassSurface(homeBackdrop, LiquidGlassPreset.SubtlePill, 26, false, true)
             {
-                Child = btnDensity
+                Margin = new Thickness(10, 0, 0, 0), MinHeight = 44, Child = rightBtns
             };
-            rightBtns.Children.Add(refreshGlass);
-            rightBtns.Children.Add(densityGlass);
-            toolbar.Children.Add(rightBtns);
+            Grid.SetColumn(toolGroup, 1);
+            toolbar.Children.Add(toolGroup);
             floatingHeader.Children.Add(toolbar);
 
             // Row 1: Unified Single-Row Liquid Glass Source + Channel + Category Bar
@@ -4218,6 +4071,8 @@ namespace KomaComic.Windows
             _sourceFiltersButton.Margin = new Thickness(0, 0, 6, 0);
             _sourceActionsButton = AddBrowseButton(tools, "更多 ⋯", OpenBrowseActions);
             _sourceActionsButton.Margin = new Thickness(0);
+            foreach (Button action in new[] { _sourceActionsButton, _sourceFiltersButton, _categoriesButton })
+                StyleToolbarItem(action, false);
             unifiedRow.Children.Add(tools);
 
             // Center: Scrollable channel tabs + active category indicator
@@ -4309,6 +4164,16 @@ namespace KomaComic.Windows
             }));
         }
 
+        private static void StyleToolbarItem(Button button, bool selected)
+        {
+            button.BorderThickness = new Thickness(0);
+            if (selected) button.SetResourceReference(Control.BackgroundProperty, "Brush.NavGlassSelected");
+            else button.Background = Brushes.Transparent;
+            button.SetResourceReference(Control.ForegroundProperty, selected ? "Brush.NavActive" : "Brush.Text");
+            button.ClearValue(Control.FocusVisualStyleProperty);
+            button.Template = UiTheme.CreateRoundedButtonTemplate(17, "Brush.NavGlassSelected");
+        }
+
         private void AddChipButton(string label, bool active, bool actionStyle, Action onClick)
         {
             Button b = new Button
@@ -4323,24 +4188,7 @@ namespace KomaComic.Windows
                 FocusVisualStyle = null,
                 Template = UiTheme.CreateRoundedButtonTemplate(16, active ? null : "Brush.SurfaceHover")
             };
-            if (active)
-            {
-                b.SetResourceReference(Control.BackgroundProperty, "Brush.AccentSoft");
-                b.SetResourceReference(Control.BorderBrushProperty, "Brush.AccentBorder");
-                b.SetResourceReference(Control.ForegroundProperty, "Brush.Accent");
-            }
-            else if (actionStyle)
-            {
-                b.SetResourceReference(Control.BackgroundProperty, "Brush.Surface");
-                b.SetResourceReference(Control.BorderBrushProperty, "Brush.Border");
-                b.SetResourceReference(Control.ForegroundProperty, "Brush.Text");
-            }
-            else
-            {
-                b.SetResourceReference(Control.BackgroundProperty, "Brush.BgElevated");
-                b.SetResourceReference(Control.BorderBrushProperty, "Brush.Border");
-                b.SetResourceReference(Control.ForegroundProperty, "Brush.TextMuted");
-            }
+            StyleToolbarItem(b, active);
             b.Click += delegate (object s, RoutedEventArgs e) { onClick(); };
             _chipsPanel.Children.Add(b);
         }
@@ -4524,6 +4372,7 @@ namespace KomaComic.Windows
                         if (defaultTarget != null) SelectBrowseTarget(defaultTarget);
                         else OpenBrowseCategoryGroups();
                     };
+                    StyleToolbarItem(catChip, true);
                     _channelTabs.Children.Add(catChip);
                 }
                 else if (target != null && target.Kind == "search" && !string.IsNullOrEmpty(target.Keyword))
@@ -4533,6 +4382,7 @@ namespace KomaComic.Windows
                     searchChip.Padding = new Thickness(12, 5, 12, 5);
                     searchChip.FontSize = 12.5;
                     searchChip.Click += delegate { _searchBox.Clear(); SubmitHomeSearch(); };
+                    StyleToolbarItem(searchChip, true);
                     _channelTabs.Children.Add(searchChip);
                 }
             }
@@ -4548,6 +4398,7 @@ namespace KomaComic.Windows
         private void AddChipTo(Panel panel, string label, bool selected, Action action)
         {
             Button button = UiTheme.MakeButton(label, selected, false);
+            StyleToolbarItem(button, selected);
             button.Margin = new Thickness(0, 0, 6, 0);
             button.Padding = new Thickness(12, 5, 12, 5);
             button.FontSize = 12.5;
@@ -5098,7 +4949,7 @@ namespace KomaComic.Windows
         {
             bool glassCard = _services.GlassMaterial;
             double radius = glassCard ? 16.0 : 14.0;
-            double totalGlassH = coverH + 58.0;
+            bool bareCover = glassCard && !_services.WallpaperEnabled;
 
             ScaleTransform hoverScale = new ScaleTransform(1.0, 1.0);
             Border outer = new Border
@@ -5106,15 +4957,16 @@ namespace KomaComic.Windows
                 Width = cardW,
                 Margin = new Thickness(0, 0, 14, 16),
                 CornerRadius = new CornerRadius(radius),
-                BorderThickness = new Thickness(glassCard ? 1.25 : 1.0),
+                BorderThickness = new Thickness(glassCard ? 0 : 1.0),
                 ClipToBounds = false,
                 Cursor = Cursors.Hand,
                 RenderTransformOrigin = new Point(0.5, 0.5),
                 RenderTransform = hoverScale
             };
-            outer.SetResourceReference(Border.BackgroundProperty, "Brush.CardSurface");
-            outer.SetResourceReference(Border.BorderBrushProperty, glassCard ? "Brush.NavGlassRim" : "Brush.Border");
-            outer.Effect = UiTheme.CreateGlassShadow(UiTheme.IsDarkActive, !glassCard);
+            if (bareCover) outer.Background = Brushes.Transparent;
+            else outer.SetResourceReference(Border.BackgroundProperty, "Brush.CardSurface");
+            outer.SetResourceReference(Border.BorderBrushProperty, "Brush.Border");
+            if (!glassCard) outer.Effect = UiTheme.CreateGlassShadow(UiTheme.IsDarkActive, true);
 
             outer.MouseEnter += delegate (object s, MouseEventArgs e)
             {
@@ -5129,7 +4981,7 @@ namespace KomaComic.Windows
             };
             outer.MouseLeave += delegate (object s, MouseEventArgs e)
             {
-                outer.SetResourceReference(Border.BorderBrushProperty, glassCard ? "Brush.NavGlassRim" : "Brush.Border");
+                outer.SetResourceReference(Border.BorderBrushProperty, "Brush.Border");
                 if (glassCard && SystemParameters.ClientAreaAnimation)
                 {
                     Duration d = new Duration(TimeSpan.FromMilliseconds(200));
@@ -5180,104 +5032,43 @@ namespace KomaComic.Windows
                 sourceBadge.Child = new TextBlock { Text = card.Badge, Foreground = Brushes.White, FontSize = 10.5, FontWeight = FontWeights.SemiBold };
             }
 
-            LiquidGlassCoverCaption glassCaption = null;
-
+            outer.ClipToBounds = true;
+            StackPanel stack = new StackPanel();
+            Grid imgBox = new Grid { Height = coverH, ClipToBounds = true };
+            imgBox.SetResourceReference(Panel.BackgroundProperty, "Brush.Surface");
             if (glassCard)
+                imgBox.Clip = new RectangleGeometry(new Rect(0, 0, cardW, coverH), 13, 13);
+            imgBox.Children.Add(coverStatus);
+            imgBox.Children.Add(coverImg);
+            imgBox.Children.Add(favBadge);
+            if (sourceBadge != null) imgBox.Children.Add(sourceBadge);
+            stack.Children.Add(imgBox);
+
+            StackPanel meta = new StackPanel { Margin = bareCover
+                ? new Thickness(3, 8, 3, 5) : new Thickness(10, 9, 10, 10) };
+            TextBlock titleTb = new TextBlock
             {
-                // Full-bleed Apple Liquid Glass Media Card:
-                // Cover art fills the entire rounded card; floating GPU Liquid Glass caption slab at bottom refracts the cover itself!
-                outer.Height = totalGlassH;
-                Grid cardCanvas = new Grid
-                {
-                    Width = cardW - 2.5,
-                    Height = totalGlassH - 2.5,
-                    Clip = new RectangleGeometry(new Rect(0, 0, cardW - 2.5, totalGlassH - 2.5), radius - 1.0, radius - 1.0)
-                };
-                cardCanvas.SetResourceReference(Panel.BackgroundProperty, "Brush.Surface");
-                cardCanvas.Children.Add(coverStatus);
-                cardCanvas.Children.Add(coverImg);
-
-                // Subtle top specular glass sheen across the upper bevel of the card
-                Border topGlint = new Border
-                {
-                    Height = 36,
-                    VerticalAlignment = VerticalAlignment.Top,
-                    IsHitTestVisible = false,
-                    Background = new LinearGradientBrush(Color.FromArgb(62, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90)
-                };
-                cardCanvas.Children.Add(topGlint);
-                cardCanvas.Children.Add(favBadge);
-                if (sourceBadge != null) cardCanvas.Children.Add(sourceBadge);
-
-                StackPanel meta = new StackPanel();
-                TextBlock titleTb = new TextBlock
-                {
-                    Text = card.Title,
-                    FontSize = 12.8,
-                    FontWeight = FontWeights.Bold,
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                    MaxHeight = 35,
-                    TextWrapping = TextWrapping.Wrap
-                };
-                titleTb.SetResourceReference(TextBlock.ForegroundProperty, "Brush.Text");
-                TextBlock subTb = new TextBlock
-                {
-                    Text = card.SubTitle ?? "",
-                    FontSize = 11,
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                    Margin = new Thickness(0, 2, 0, 0),
-                    Opacity = 0.86
-                };
-                subTb.SetResourceReference(TextBlock.ForegroundProperty, "Brush.Text");
-                meta.Children.Add(titleTb);
-                if (!string.IsNullOrWhiteSpace(card.SubTitle)) meta.Children.Add(subTb);
-
-                glassCaption = new LiquidGlassCoverCaption(12.5, 6.0)
-                {
-                    VerticalAlignment = VerticalAlignment.Bottom,
-                    Margin = new Thickness(6, 0, 6, 6),
-                    ContentPadding = new Thickness(9, 7, 9, 7),
-                    Child = meta
-                };
-                cardCanvas.Children.Add(glassCaption);
-                outer.Child = cardCanvas;
-            }
-            else
+                Text = card.Title,
+                FontSize = 13,
+                FontWeight = FontWeights.Bold,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                MaxHeight = 36,
+                TextWrapping = TextWrapping.Wrap
+            };
+            titleTb.SetResourceReference(TextBlock.ForegroundProperty, "Brush.Text");
+            TextBlock subTb = new TextBlock
             {
-                outer.ClipToBounds = true;
-                StackPanel stack = new StackPanel();
-                Grid imgBox = new Grid { Height = coverH, ClipToBounds = true };
-                imgBox.SetResourceReference(Panel.BackgroundProperty, "Brush.Surface");
-                imgBox.Children.Add(coverStatus);
-                imgBox.Children.Add(coverImg);
-                imgBox.Children.Add(favBadge);
-                if (sourceBadge != null) imgBox.Children.Add(sourceBadge);
-                stack.Children.Add(imgBox);
+                Text = card.SubTitle ?? "",
+                FontSize = 11.5,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Margin = new Thickness(0, 3, 0, 0)
+            };
+            subTb.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextMuted");
+            meta.Children.Add(titleTb);
+            meta.Children.Add(subTb);
+            stack.Children.Add(meta);
+            outer.Child = stack;
 
-                StackPanel meta = new StackPanel { Margin = new Thickness(10, 9, 10, 10) };
-                TextBlock titleTb = new TextBlock
-                {
-                    Text = card.Title,
-                    FontSize = 13,
-                    FontWeight = FontWeights.Bold,
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                    MaxHeight = 36,
-                    TextWrapping = TextWrapping.Wrap
-                };
-                titleTb.SetResourceReference(TextBlock.ForegroundProperty, "Brush.Text");
-                TextBlock subTb = new TextBlock
-                {
-                    Text = card.SubTitle ?? "",
-                    FontSize = 11.5,
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                    Margin = new Thickness(0, 3, 0, 0)
-                };
-                subTb.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextMuted");
-                meta.Children.Add(titleTb);
-                meta.Children.Add(subTb);
-                stack.Children.Add(meta);
-                outer.Child = stack;
-            }
 
             ContextMenu actions = new ContextMenu();
             MenuItem favoriteAction = new MenuItem();
@@ -5294,7 +5085,7 @@ namespace KomaComic.Windows
             outer.ContextMenu = actions;
 
             // Asynchronous image load without blocking WPF UI thread
-            LoadCardThumbnailAsync(card, coverImg, coverStatus, glassCaption, cardW - 2.5, totalGlassH - 2.5);
+            LoadCardThumbnailAsync(card, coverImg, coverStatus);
 
             outer.MouseLeftButtonUp += delegate (object s, MouseButtonEventArgs e)
             {
@@ -5307,10 +5098,7 @@ namespace KomaComic.Windows
         private async void LoadCardThumbnailAsync(
             ComicCardModel card,
             Image targetImg,
-            TextBlock status,
-            LiquidGlassCoverCaption glassCaption = null,
-            double cardW = 0,
-            double cardH = 0)
+            TextBlock status)
         {
             BitmapImage bmp;
             try
@@ -5323,10 +5111,6 @@ namespace KomaComic.Windows
             {
                 targetImg.Source = bmp;
                 status.Visibility = Visibility.Collapsed;
-                if (glassCaption != null)
-                {
-                    glassCaption.SetCoverSource(bmp, cardW, cardH);
-                }
                 if (SystemParameters.ClientAreaAnimation)
                     targetImg.BeginAnimation(UIElement.OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(0.55, 1, TimeSpan.FromMilliseconds(180)));
             }
@@ -5972,12 +5756,9 @@ namespace KomaComic.Windows
 
                 if (_services.GlassMaterial)
                 {
-                    LiquidGlassSurface heroGlass = new LiquidGlassSurface(detailBackdrop, LiquidGlassPreset.FrostedBar, 20, false, false)
-                    {
-                        Margin = new Thickness(0, 0, 0, 14),
-                        ContentPadding = new Thickness(14, 14, 14, 14),
-                        Child = hero
-                    };
+                    Border heroGlass = MakeCardBlock();
+                    heroGlass.Padding = new Thickness(14);
+                    heroGlass.Child = hero;
                     DockPanel.SetDock(heroGlass, Dock.Top);
                     root.Children.Add(heroGlass);
                 }
@@ -6007,11 +5788,10 @@ namespace KomaComic.Windows
                 chScroll.Content = chWrap;
                 if (_services.GlassMaterial)
                 {
-                    LiquidGlassSurface chGlass = new LiquidGlassSurface(detailBackdrop, LiquidGlassPreset.FrostedBar, 18, false, false)
-                    {
-                        ContentPadding = new Thickness(12, 12, 6, 10),
-                        Child = chScroll
-                    };
+                    Border chGlass = MakeCardBlock();
+                    chGlass.Padding = new Thickness(12, 12, 6, 10);
+                    chGlass.Margin = new Thickness(0);
+                    chGlass.Child = chScroll;
                     root.Children.Add(chGlass);
                 }
                 else
@@ -6236,27 +6016,17 @@ namespace KomaComic.Windows
             btnAddFolder.Click += delegate { AddLocalFolderAction(); };
             btns.Children.Add(btnAddFolder);
 
-            Func<string, Action, Thickness, LiquidGlassSurface> makeGlassPillAction = delegate (string label, Action act, Thickness margin)
+            Func<string, Action, Thickness, Button> makeShelfAction = delegate (string label, Action act, Thickness margin)
             {
-                Button b = new Button
-                {
-                    Content = label, FontSize = 13, FontWeight = FontWeights.SemiBold,
-                    Padding = new Thickness(14, 7, 14, 7), Background = Brushes.Transparent, BorderThickness = new Thickness(0),
-                    Cursor = Cursors.Hand, FocusVisualStyle = null,
-                    Template = UiTheme.CreateRoundedButtonTemplate(16, "Brush.NavGlassSelected")
-                };
-                b.SetResourceReference(Control.ForegroundProperty, "Brush.Text");
+                var b = UiTheme.MakeButton(label, false, false);
+                b.Margin = margin;
                 b.Click += delegate { act(); };
-                return new LiquidGlassSurface(_backdropStage, LiquidGlassPreset.SubtlePill, 16, false, true)
-                {
-                    Margin = margin,
-                    Child = b
-                };
+                return b;
             };
 
-            btns.Children.Add(makeGlassPillAction("+ 导入漫画文件", ImportLocalArchiveAction, new Thickness(0, 0, 8, 6)));
-            btns.Children.Add(makeGlassPillAction("↻ 重新扫描", RescanLocalLibraryAction, new Thickness(0, 0, 8, 6)));
-            btns.Children.Add(makeGlassPillAction("+ 新建作品集", delegate
+            btns.Children.Add(makeShelfAction("+ 导入漫画文件", ImportLocalArchiveAction, new Thickness(0, 0, 8, 6)));
+            btns.Children.Add(makeShelfAction("↻ 重新扫描", RescanLocalLibraryAction, new Thickness(0, 0, 8, 6)));
+            btns.Children.Add(makeShelfAction("+ 新建作品集", delegate
             {
                 string name = PromptStringDialog("新建作品集", "请输入新作品集名称：", "");
                 if (!string.IsNullOrWhiteSpace(name))
@@ -6268,7 +6038,7 @@ namespace KomaComic.Windows
                     RenderCollectionsView();
                 }
             }, new Thickness(0, 0, 8, 6)));
-            btns.Children.Add(makeGlassPillAction("管理当前作品集", OpenManageCollectionDialog, new Thickness(0, 0, 0, 6)));
+            btns.Children.Add(makeShelfAction("管理当前作品集", OpenManageCollectionDialog, new Thickness(0, 0, 0, 6)));
             header.Children.Add(btns);
 
             StackPanel titles = new StackPanel();
@@ -7347,12 +7117,12 @@ namespace KomaComic.Windows
             if (_ambientOrbLayer != null)
             {
                 _ambientOrbLayer.Visibility = (_services.GlassMaterial && !hasCustomWall) ? Visibility.Visible : Visibility.Collapsed;
-                _ambientOrbLayer.Opacity = UiTheme.IsDarkActive ? 0.88 : 0.78;
+                _ambientOrbLayer.Opacity = UiTheme.IsDarkActive ? .10 : .075;
             }
             if (_homeAmbientOrbLayer != null)
             {
                 _homeAmbientOrbLayer.Visibility = (_services.GlassMaterial && !hasCustomWall) ? Visibility.Visible : Visibility.Collapsed;
-                _homeAmbientOrbLayer.Opacity = UiTheme.IsDarkActive ? 0.88 : 0.78;
+                _homeAmbientOrbLayer.Opacity = UiTheme.IsDarkActive ? .10 : .075;
             }
             if (_wallpaper != null)
             {
@@ -7836,6 +7606,7 @@ namespace KomaComic.Windows
             _readerTranslationStatus.MouseLeftButtonUp += delegate { _readerTranslationEpoch++; QueueVisibleTranslation(); };
             overlay.Children.Add(_readerTranslationStatus);
             _readerTranslationBall = MakeTranslationBall();
+            _readerTranslationBall.PageLight = ReadPageLight;
             overlay.Children.Add(_readerTranslationBall);
 
             // Loading Box
@@ -7847,9 +7618,11 @@ namespace KomaComic.Windows
             _readerRetryButton.Click += delegate { if (_readerRetry != null) _readerRetry(); };
             loading.Children.Add(_readerLoadMessage);
             loading.Children.Add(_readerRetryButton);
-            _readerLoadingBox = new LiquidGlassSurface(_readerViewport, LiquidGlassPreset.SubtlePill, 16, true, false)
+            _readerLoadingBox = new Border
             {
-                ContentPadding = new Thickness(20, 13, 20, 13),
+                Background = new SolidColorBrush(Color.FromArgb(238, 25, 28, 35)),
+                CornerRadius = new CornerRadius(16),
+                Padding = new Thickness(20, 13, 20, 13),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
                 Visibility = Visibility.Collapsed,
@@ -7868,16 +7641,17 @@ namespace KomaComic.Windows
                 IsHitTestVisible = false,
                 Child = _readerPageBadgeText
             };
+            _readerPageBadge.PageLight = ReadPageLight;
             overlay.Children.Add(_readerPageBadge);
 
             // Top Chrome Bar (slides down smoothly)
             _readerTopTranslate = new TranslateTransform(0, -68);
-            _readerTopBar = new Border
+            _readerTopBar = new LiquidGlassSurface(_readerViewport, LiquidGlassPreset.ReaderCapsule, 27, true, false)
             {
-                Height = 64,
+                Height = 54, MaxWidth = 780,
+                Margin = new Thickness(18, 12, 18, 0),
                 VerticalAlignment = VerticalAlignment.Top,
-                Padding = new Thickness(18, 0, 18, 0),
-                Background = new LinearGradientBrush(Color.FromArgb(232, 9, 13, 22), Color.FromArgb(0, 9, 13, 22), 90),
+                ContentPadding = new Thickness(9, 0, 9, 0),
                 RenderTransform = _readerTopTranslate,
                 Opacity = 0,
                 Visibility = Visibility.Collapsed
@@ -7922,6 +7696,11 @@ namespace KomaComic.Windows
             topLeft.Children.Add(btnBack);
             topLeft.Children.Add(titleStack);
             topDock.Children.Add(topLeft);
+            btnBack.Background = btnFull.Background = _btnSpreadPairShift.Background = Brushes.Transparent;
+            btnBack.BorderThickness = btnFull.BorderThickness = _btnSpreadPairShift.BorderThickness = new Thickness(0);
+            btnFull.Content = "\uE740";
+            btnFull.FontFamily = new FontFamily("Segoe MDL2 Assets");
+            _readerChapterText.Foreground = new SolidColorBrush(Color.FromRgb(230, 236, 246));
             _readerTopBar.Child = topDock;
             overlay.Children.Add(_readerTopBar);
 
@@ -8769,7 +8548,12 @@ namespace KomaComic.Windows
         private void SyncReaderChromeVisibility(bool animate = true)
         {
             int gen = ++_chromeAnimGen;
-            bool smooth = animate;
+            bool smooth = animate && SystemParameters.ClientAreaAnimation;
+            if (smooth)
+            {
+                _readerTopBar.TrackTransition(260);
+                _readerBottomCapsule.TrackTransition(320);
+            }
             if (_chromeVisible)
             {
                 _readerTopBar.Visibility = Visibility.Visible;
@@ -8787,9 +8571,12 @@ namespace KomaComic.Windows
                     return;
                 }
                 CubicEase easeOut = new CubicEase { EasingMode = EasingMode.EaseOut };
-                _readerTopTranslate.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(-72, 0, TimeSpan.FromMilliseconds(260)) { EasingFunction = easeOut });
+                IEasingFunction glide = _services.GlassMaterial
+                    ? (IEasingFunction)new BackEase { Amplitude = .45, EasingMode = EasingMode.EaseOut }
+                    : easeOut;
+                _readerTopTranslate.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(_services.GlassMaterial ? -36 : -72, 0, TimeSpan.FromMilliseconds(260)) { EasingFunction = glide });
                 _readerTopBar.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(240)) { EasingFunction = easeOut });
-                _readerBottomTranslate.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(124, 0, TimeSpan.FromMilliseconds(320)) { EasingFunction = easeOut });
+                _readerBottomTranslate.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(_services.GlassMaterial ? 68 : 124, 0, TimeSpan.FromMilliseconds(320)) { EasingFunction = glide });
                 _readerBottomCapsule.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(260)) { EasingFunction = easeOut });
             }
             else
@@ -8829,7 +8616,8 @@ namespace KomaComic.Windows
         private void SetReaderDrawerVisible(bool visible, bool animate = true)
         {
             int gen = ++_drawerAnimGen;
-            bool smooth = animate;
+            bool smooth = animate && SystemParameters.ClientAreaAnimation;
+            if (smooth) _readerDrawer.TrackTransition(260);
             if (visible)
             {
                 _readerDrawer.Visibility = Visibility.Visible;
@@ -8876,6 +8664,8 @@ namespace KomaComic.Windows
             _drawerBrightnessSlider.Value = prof.Brightness;
             _drawerBrightnessText.Text = prof.Brightness + "%";
             _readerBrightnessScrim.Opacity = Math.Max(0.0, Math.Min(0.68, (100 - prof.Brightness) / 100.0));
+            _readerPageBadge.RefreshInk();
+            _readerTranslationBall.RefreshInk();
 
             StyleDrawerOpt(_btnModeLtr, prof.Mode == "ltr");
             StyleDrawerOpt(_btnModeRtl, prof.Mode == "rtl");
@@ -9774,7 +9564,7 @@ namespace KomaComic.Windows
             };
             b.SetResourceReference(Border.BackgroundProperty, "Brush.BgElevated");
             b.SetResourceReference(Border.BorderBrushProperty, "Brush.Border");
-            b.Effect = UiTheme.CreateGlassShadow(UiTheme.IsDarkActive, true);
+            if (!UiTheme.IsGlassActive) b.Effect = UiTheme.CreateGlassShadow(UiTheme.IsDarkActive, true);
             return b;
         }
 

@@ -1,7 +1,6 @@
 package com.arkreader.comic.ui
 
 import android.animation.ValueAnimator
-import android.annotation.SuppressLint
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
@@ -14,24 +13,21 @@ import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
-import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.graphics.drawable.Drawable
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.os.SystemClock
-import android.util.LruCache
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewTreeObserver
+import android.widget.TextView
+import android.view.animation.OvershootInterpolator
 import androidx.annotation.RequiresApi
 import androidx.recyclerview.widget.RecyclerView
 import com.arkreader.comic.R
-import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -44,19 +40,10 @@ internal enum class LiquidGlassPreset {
     READER_CAPSULE,
     READER_DRAWER,
     CLEAR_LENS,
-    SUBTLE_PILL,
-    CARD_CAPTION
+    SUBTLE_PILL
 }
 
-/**
- * Optical Liquid Glass drawable synchronized with Windows LiquidGlass.cs / LiquidGlass.hlsl:
- * - Edge-only rounded-rectangle SDF optical refraction (center stays undistorted)
- * - Subtle bevel chromatic dispersion (API 33+ AGSL GPU RuntimeShader with density-scaled rim)
- * - Downsampled frosted blur (for panels/docks) vs. crystal-clear lens (for floating orbs/buttons)
- * - Dual-angle opposing Fresnel specular rim + per-preset top caustic sheen + inner depth shadow
- * - Hardware-accelerated Canvas.drawBitmapMesh SDF refraction fallback for API 28-32
- * - Proper getOutline() for real rounded elevation shadows & outline clipping
- */
+/** Retained display lists on 31+, bounded bitmap fallback on older devices. */
 internal class LiquidGlassDrawable(
     private val density: Float,
     private val preset: LiquidGlassPreset,
@@ -64,6 +51,37 @@ internal class LiquidGlassDrawable(
     private var dark: Boolean,
     private val forceDark: Boolean = false
 ) : Drawable() {
+
+    private var scene: GlassScene? = null
+    private var offsetX = 0
+    private var offsetY = 0
+    private var pressure = 0f
+    private var reveal = 1f
+    private var liveFailed = false
+    private var rerender: (() -> Unit)? = null
+    @RequiresApi(31)
+    private var crop: GlassCrop? = null
+
+    fun canDrawLive() = !liveFailed && Build.VERSION.SDK_INT >= 31
+    fun setScene(source: GlassScene?, x: Int, y: Int, retry: (() -> Unit)? = null) {
+        rerender = retry
+        if (source === scene && offsetX == x && offsetY == y) return
+        scene = source
+        offsetX = x
+        offsetY = y
+        invalidateSelf()
+    }
+
+    fun setReveal(amount: Float) {
+        if (amount == reveal) return
+        reveal = amount
+        invalidateSelf()
+    }
+
+    fun setPressure(value: Float) {
+        pressure = value
+        invalidateSelf()
+    }
 
     private var backdropBitmap: Bitmap? = null
     private var backdropShader: BitmapShader? = null
@@ -172,6 +190,31 @@ internal class LiquidGlassDrawable(
         val radius = resolvedCornerRadius(w, h)
         val bevel = resolvedBevelPx(w, h, radius)
 
+        val source = scene
+        if (source != null && canvas.isHardwareAccelerated && Build.VERSION.SDK_INT >= 31 && !liveFailed) {
+            val save = canvas.save()
+            val ready = try {
+                canvas.clipPath(clipPath)
+                canvas.translate(boundsF.left, boundsF.top)
+                val region = crop ?: GlassCrop(diffusionDp() * density).also { crop = it }
+                val effect = if (Build.VERSION.SDK_INT >= 33) runtimeShader?.let {
+                    configure(it, w, h, radius, bevel)
+                    android.graphics.RenderEffect.createRuntimeShaderEffect(it, "backdrop")
+                } else null
+                region.draw(canvas, source, offsetX, offsetY, w.toInt(), h.toInt(), effect)
+            } catch (_: RuntimeException) {
+                liveFailed = true
+                false
+            } finally {
+                canvas.restoreToCount(save)
+            }
+            if (ready) {
+                if (Build.VERSION.SDK_INT < 33 || runtimeShader == null)
+                    drawOpticalOverlays(canvas, radius, tuningFor(preset, effectiveDark, selectedState, density))
+                return
+            }
+            rerender?.invoke()
+        }
         if (bmp != null && !bmp.isRecycled && bmpShader != null) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && runtimeShader != null) {
                 drawAgsl(canvas, bmp, bmpShader, w, h, radius, bevel)
@@ -200,28 +243,33 @@ internal class LiquidGlassDrawable(
         bmpShader.setLocalMatrix(shaderMatrix)
         shader.setInputShader("backdrop", bmpShader)
 
-        val spec = tuningFor(preset, effectiveDark, selectedState, density)
-        shader.setFloatUniform("resolution", w, h)
-        shader.setFloatUniform("densityScale", density)
-        shader.setFloatUniform("cornerRadius", radius)
-        shader.setFloatUniform("bevelWidth", bevel)
-        shader.setFloatUniform("refractionStrength", spec.refractionPx)
-        shader.setFloatUniform("chromaticPx", spec.chromaticPx)
-        shader.setFloatUniform("opticalBoost", spec.opticalBoost)
-        shader.setFloatUniform("lightPos", lightU, lightV)
-        shader.setFloatUniform("rimIntensity", spec.rimIntensity)
-        shader.setFloatUniform("sheenStrength", spec.sheenStrength)
-        shader.setFloatUniform("innerShadowOpacity", spec.innerShadowOpacity)
-        shader.setFloatUniform("outerDarkLipOpacity", spec.outerDarkLipOpacity)
-        shader.setColorUniform("tintColor", spec.tintColor)
-        shader.setColorUniform("specularColor", spec.specularColor)
-        shader.setColorUniform("secondaryRimColor", spec.secondaryRimColor)
-
+        configure(shader, w, h, radius, bevel)
         gpuPaint.shader = shader
         val save = canvas.save()
         canvas.translate(boundsF.left, boundsF.top)
         canvas.drawRect(0f, 0f, w, h, gpuPaint)
         canvas.restoreToCount(save)
+    }
+
+    private fun diffusionDp() = when (preset) {
+        LiquidGlassPreset.CLEAR_LENS -> 2.8f
+        LiquidGlassPreset.READER_DRAWER -> 13f
+        LiquidGlassPreset.READER_CAPSULE -> 8f
+        else -> 6f
+    }
+
+    @RequiresApi(33)
+    private fun configure(shader: RuntimeShader, w: Float, h: Float, radius: Float, bevel: Float) {
+        val spec = tuningFor(preset, effectiveDark, selectedState, density)
+        shader.setFloatUniform("resolution", w, h)
+        shader.setFloatUniform("densityScale", density)
+        shader.setFloatUniform("cornerRadius", radius)
+        shader.setFloatUniform("bevelWidth", bevel)
+        shader.setFloatUniform("strength", min(bevel * .88f, spec.refractionPx) * (1f + .14f * pressure) * reveal)
+        shader.setFloatUniform("lightPos", lightU, lightV)
+        shader.setFloatUniform("pressure", pressure)
+        shader.setFloatUniform("dark", if (effectiveDark) 1f else 0f)
+        shader.setColorUniform("tintColor", spec.tintColor)
     }
 
     private fun drawMeshFallback(
@@ -303,18 +351,7 @@ internal class LiquidGlassDrawable(
         val d = effectiveDark
         val spec = tuningFor(preset, d, selectedState, density)
 
-        fallbackBgPaint.shader = LinearGradient(
-            boundsF.left, boundsF.top, boundsF.left + w, boundsF.top + h,
-            when {
-                selectedState && d -> intArrayOf(0xB442A2FF.toInt(), 0x862466C6.toInt())
-                selectedState -> intArrayOf(0xECE0F1FF.toInt(), 0xD8C2E0FF.toInt())
-                preset == LiquidGlassPreset.CLEAR_LENS -> intArrayOf(0xB84673A8.toInt(), 0xA81D3354.toInt())
-                d -> intArrayOf(0xCC1E2C45.toInt(), 0xBA111A2C.toInt())
-                else -> intArrayOf(0xE4FFFFFF.toInt(), 0xC8ECF4FF.toInt())
-            },
-            null,
-            Shader.TileMode.CLAMP
-        )
+        fallbackBgPaint.color = if (d) 0xFF20232B.toInt() else 0xFFF4F5F8.toInt()
 
         sheenPaint.shader = LinearGradient(
             boundsF.left, boundsF.top, boundsF.left, boundsF.top + h * 0.58f,
@@ -353,13 +390,7 @@ internal class LiquidGlassDrawable(
     }
 
     private fun resolvedBevelPx(w: Float, h: Float, radius: Float): Float {
-        val minDim = min(w, h)
-        return when (preset) {
-            LiquidGlassPreset.CLEAR_LENS -> (minDim * 0.44f).coerceIn(10f * density, 22f * density)
-            LiquidGlassPreset.READER_DRAWER -> 20f * density
-            LiquidGlassPreset.SUBTLE_PILL -> (minDim * 0.36f).coerceIn(8f * density, 14f * density)
-            else -> max(14f * density, radius * 0.60f).coerceAtMost(minDim * 0.38f)
-        }
+        return min(min(w, h) * .28f, min(radius * .64f, 13f * density))
     }
 
     override fun setAlpha(alpha: Int) {
@@ -377,8 +408,6 @@ internal class LiquidGlassDrawable(
 
     private data class GlassTuning(
         val refractionPx: Float,
-        val chromaticPx: Float,
-        val opticalBoost: Float,
         val rimIntensity: Float,
         val sheenStrength: Float,
         val innerShadowOpacity: Float,
@@ -398,106 +427,26 @@ internal class LiquidGlassDrawable(
             selected: Boolean,
             density: Float
         ): GlassTuning {
-            if (selected) {
-                return GlassTuning(
-                    refractionPx = 16f * density,
-                    chromaticPx = 2.6f * density,
-                    opticalBoost = 1.16f,
-                    rimIntensity = 1.30f,
-                    sheenStrength = if (dark) 0.28f else 0.42f,
-                    innerShadowOpacity = if (dark) 0.16f else 0.14f,
-                    outerDarkLipOpacity = if (dark) 0.10f else 0.22f,
-                    tintColor = if (dark) 0x783A9BFF else 0x86CBE8FF.toInt(),
-                    specularColor = 0xFAFFFFFF.toInt(),
-                    secondaryRimColor = 0xC87AC4FF.toInt()
-                )
+            val deep = preset == LiquidGlassPreset.READER_DRAWER
+            val lens = preset == LiquidGlassPreset.CLEAR_LENS
+            val tint = when {
+                selected && dark -> 0xDB164C86.toInt()
+                selected -> 0xE5C6E3FF.toInt()
+                deep && dark -> 0xE710131A.toInt()
+                deep -> 0xEBF8F9FC.toInt()
+                dark -> 0xB90D111A.toInt()
+                else -> 0xC2FAFBFE.toInt()
             }
-            return when (preset) {
-                LiquidGlassPreset.CLEAR_LENS -> GlassTuning(
-                    refractionPx = 26.0f * density,
-                    chromaticPx = 3.8f * density,
-                    opticalBoost = 1.24f,
-                    rimIntensity = 1.34f,
-                    sheenStrength = 0.28f,
-                    innerShadowOpacity = 0.24f,
-                    outerDarkLipOpacity = 0.14f,
-                    tintColor = 0x58182E52,
-                    specularColor = 0xFAFFFFFF.toInt(),
-                    secondaryRimColor = 0xD676CCFF.toInt()
-                )
-                LiquidGlassPreset.READER_CAPSULE -> GlassTuning(
-                    refractionPx = 26.0f * density,
-                    chromaticPx = 3.4f * density,
-                    opticalBoost = 1.15f,
-                    rimIntensity = 1.26f,
-                    sheenStrength = 0.24f,
-                    innerShadowOpacity = 0.24f,
-                    outerDarkLipOpacity = 0.12f,
-                    tintColor = 0x760E1626,
-                    specularColor = 0xF2FFFFFF.toInt(),
-                    secondaryRimColor = 0xB86EC2FF.toInt()
-                )
-                LiquidGlassPreset.READER_DRAWER -> GlassTuning(
-                    refractionPx = 18.0f * density,
-                    chromaticPx = 2.4f * density,
-                    opticalBoost = 1.00f,
-                    rimIntensity = 1.08f,
-                    sheenStrength = 0.16f,
-                    innerShadowOpacity = 0.18f,
-                    outerDarkLipOpacity = 0.10f,
-                    tintColor = 0xA60E1523.toInt(),
-                    specularColor = 0xD8FFFFFF.toInt(),
-                    secondaryRimColor = 0x9870B8FF.toInt()
-                )
-                LiquidGlassPreset.FLOATING_DOCK -> GlassTuning(
-                    refractionPx = 28.0f * density,
-                    chromaticPx = 3.6f * density,
-                    opticalBoost = if (dark) 1.16f else 1.10f,
-                    rimIntensity = if (dark) 1.28f else 1.36f,
-                    sheenStrength = if (dark) 0.24f else 0.42f,
-                    innerShadowOpacity = if (dark) 0.22f else 0.18f,
-                    outerDarkLipOpacity = if (dark) 0.10f else 0.26f,
-                    tintColor = if (dark) 0x58121E36 else 0x3EF2F9FF,
-                    specularColor = if (dark) 0xF4FFFFFF.toInt() else 0xFFFFFFFF.toInt(),
-                    secondaryRimColor = if (dark) 0xBC6CC0FF.toInt() else 0xD660A6FF.toInt()
-                )
-                LiquidGlassPreset.SUBTLE_PILL -> GlassTuning(
-                    refractionPx = 22.0f * density,
-                    chromaticPx = 3.0f * density,
-                    opticalBoost = 1.12f,
-                    rimIntensity = if (dark) 1.20f else 1.32f,
-                    sheenStrength = if (dark) 0.22f else 0.36f,
-                    innerShadowOpacity = if (dark) 0.18f else 0.16f,
-                    outerDarkLipOpacity = if (dark) 0.10f else 0.24f,
-                    tintColor = if (dark) 0x62121C30 else 0x42F4FAFF,
-                    specularColor = 0xF8FFFFFF.toInt(),
-                    secondaryRimColor = if (dark) 0xB072C2FF.toInt() else 0xCC66AAFF.toInt()
-                )
-                LiquidGlassPreset.FROSTED_BAR -> GlassTuning(
-                    refractionPx = 26.0f * density,
-                    chromaticPx = 3.4f * density,
-                    opticalBoost = if (dark) 1.14f else 1.08f,
-                    rimIntensity = if (dark) 1.24f else 1.34f,
-                    sheenStrength = if (dark) 0.22f else 0.38f,
-                    innerShadowOpacity = if (dark) 0.20f else 0.17f,
-                    outerDarkLipOpacity = if (dark) 0.10f else 0.25f,
-                    tintColor = if (dark) 0x60121D32 else 0x44F4FAFF,
-                    specularColor = if (dark) 0xF0FFFFFF.toInt() else 0xFFFFFFFF.toInt(),
-                    secondaryRimColor = if (dark) 0xB470C0FF.toInt() else 0xD062A8FF.toInt()
-                )
-                LiquidGlassPreset.CARD_CAPTION -> GlassTuning(
-                    refractionPx = 22.0f * density,
-                    chromaticPx = 3.2f * density,
-                    opticalBoost = if (dark) 1.14f else 1.06f,
-                    rimIntensity = if (dark) 1.26f else 1.34f,
-                    sheenStrength = if (dark) 0.24f else 0.38f,
-                    innerShadowOpacity = if (dark) 0.22f else 0.16f,
-                    outerDarkLipOpacity = if (dark) 0.12f else 0.24f,
-                    tintColor = if (dark) 0x8E10192C.toInt() else 0x94F8FBFF.toInt(),
-                    specularColor = 0xFCFFFFFF.toInt(),
-                    secondaryRimColor = if (dark) 0xB66EC2FF.toInt() else 0xCC62A8FF.toInt()
-                )
-            }
+            return GlassTuning(
+                refractionPx = (if (lens) 6.2f else if (deep) 5f else 8f) * density,
+                rimIntensity = 1f,
+                sheenStrength = if (dark) .05f else .08f,
+                innerShadowOpacity = .075f,
+                outerDarkLipOpacity = if (dark) .12f else .16f,
+                tintColor = tint,
+                specularColor = 0xD8FFFFFF.toInt(),
+                secondaryRimColor = 0x72FFFFFF
+            )
         }
 
         private fun roundedRectSdf(px: Float, py: Float, halfW: Float, halfH: Float, radius: Float): Float {
@@ -555,24 +504,18 @@ internal class LiquidGlassDrawable(
             return verts
         }
 
-        // AGSL shader aligned with windows/LiquidGlass.hlsl (density-scaled rim & per-preset caustic sheen)
+        // A neutral body preserves local color. The brighter arcs are confined to the edge.
         private const val LIQUID_GLASS_AGSL = """
             uniform shader backdrop;
             uniform float2 resolution;
             uniform float densityScale;
             uniform float cornerRadius;
             uniform float bevelWidth;
-            uniform float refractionStrength;
-            uniform float chromaticPx;
-            uniform float opticalBoost;
+            uniform float strength;
             uniform float2 lightPos;
-            uniform float rimIntensity;
-            uniform float sheenStrength;
-            uniform float innerShadowOpacity;
-            uniform float outerDarkLipOpacity;
+            uniform float pressure;
+            uniform float dark;
             layout(color) uniform half4 tintColor;
-            layout(color) uniform half4 specularColor;
-            layout(color) uniform half4 secondaryRimColor;
 
             float roundedRectSDF(float2 p, float2 halfSize, float radius) {
                 float2 q = abs(p) - halfSize + radius;
@@ -589,311 +532,160 @@ internal class LiquidGlassDrawable(
                 return len > 0.0001 ? (g / len) : float2(0.0, -1.0);
             }
 
-            half3 applyOpticalTone(half3 rgb, float boost) {
-                half luma = dot(rgb, half3(0.299, 0.587, 0.114));
-                half3 sat = mix(half3(luma), rgb, half(1.0 + 0.18 * boost));
-                half3 con = (sat - half(0.5)) * half(1.0 + 0.12 * boost) + half(0.5);
-                return clamp(con * half(1.0 + 0.045 * boost), half3(0.0), half3(1.0));
-            }
-
-            half4 main(float2 fragCoord) {
-                float2 size = max(resolution, float2(2.0, 2.0));
-                float2 halfSize = size * 0.5;
-                float radius = min(cornerRadius, min(halfSize.x, halfSize.y));
-                float bevel = max(bevelWidth, 2.0);
-                float dScale = max(densityScale, 1.0);
-
-                float2 p = fragCoord - halfSize;
-                float sdf = roundedRectSDF(p, halfSize, radius);
-                float shapeAlpha = clamp(0.5 - sdf, 0.0, 1.0);
-                if (shapeAlpha <= 0.001) {
-                    return half4(0.0);
-                }
-
-                float distIn = max(-sdf, 0.0);
-                float edgeT = clamp(1.0 - distIn / bevel, 0.0, 1.0);
-                float meniscus = edgeT * edgeT;
-                float steepCurve = edgeT * edgeT * edgeT;
-
-                float2 normal = roundedRectNormal(p, halfSize, radius, max(1.0, dScale * 0.85));
-                float2 refractPos = clamp(fragCoord - normal * (refractionStrength * steepCurve), float2(0.0), size);
-                float2 chromaOff = -normal * (chromaticPx * steepCurve);
-
-                half r = backdrop.eval(clamp(refractPos + chromaOff, float2(0.0), size)).r;
-                half g = backdrop.eval(refractPos).g;
-                half b = backdrop.eval(clamp(refractPos - chromaOff, float2(0.0), size)).b;
-                half3 baseRgb = applyOpticalTone(half3(r, g, b), opticalBoost);
-
-                half tintFactor = clamp(tintColor.a * half(1.0 - 0.45 * meniscus), half(0.0), half(1.0));
-                half3 glassRgb = mix(baseRgb, tintColor.rgb, tintFactor);
-
-                float2 uv = fragCoord / size;
-                float outerRim = smoothstep(bevel * 0.36, 0.0, distIn);
-                float crispRim = smoothstep(2.08 * dScale, 0.0, distIn);
-                float depthShade = innerShadowOpacity * (uv.y * 0.52 + meniscus * 0.52) + outerDarkLipOpacity * crispRim;
-                glassRgb *= half(clamp(1.0 - depthShade, 0.0, 1.0));
-
-                float topSheen = pow(clamp(1.0 - uv.y * 1.9, 0.0, 1.0), 2.0) * (sheenStrength * (0.68 + 0.32 * (1.0 - edgeT)));
-                glassRgb += specularColor.rgb * half(topSheen * float(specularColor.a) * rimIntensity);
-
-                float2 lightDir = normalize((lightPos - 0.5) * size - p + float2(-0.001, -0.001));
-                float2 keyLight = normalize(mix(normalize(float2(-0.68, -0.73)), lightDir, 0.45));
-                float keyAlign = clamp(dot(normal, keyLight) * 0.65 + 0.35, 0.0, 1.0);
-                float oppAlign = clamp(dot(normal, -keyLight) * 0.70 + 0.30, 0.0, 1.0);
-
-                float primarySpec = (crispRim * 0.85 + outerRim * 0.26) * pow(keyAlign, 1.45) * rimIntensity;
-                float secondarySpec = (crispRim * 0.58 + outerRim * 0.22) * pow(oppAlign, 1.75) * rimIntensity;
-
-                glassRgb += specularColor.rgb * half(primarySpec * float(specularColor.a));
-                glassRgb += secondaryRimColor.rgb * half(secondarySpec * float(secondaryRimColor.a));
-                glassRgb = clamp(glassRgb, half3(0.0), half3(1.0));
-
-                return half4(glassRgb * half(shapeAlpha), half(shapeAlpha));
+            half4 main(float2 pixel) {
+                float2 halfSize = resolution * 0.5;
+                float2 p = pixel - halfSize;
+                float sd = roundedRectSDF(p, halfSize, cornerRadius);
+                float mask = clamp(0.5 - sd, 0.0, 1.0);
+                if (mask == 0.0) return half4(0.0);
+                float2 normal = roundedRectNormal(p, halfSize, cornerRadius, densityScale);
+                float t = clamp(1.0 + sd / max(bevelWidth, 1.0), 0.0, 1.0);
+                float lens = t * t;
+                float2 uv = pixel - normal * (strength * lens);
+                float3 scene = float3(backdrop.eval(uv).rgb);
+                float luma = dot(scene, float3(0.213, 0.715, 0.072));
+                float risk = mix(1.0 - luma, luma, dark);
+                float blend = float(tintColor.a) - 0.29 * (1.0 - risk) - lens * 0.32;
+                float3 rgb = mix(scene, float3(tintColor.rgb), clamp(blend, 0.0, 1.0));
+                float2 light = normalize((lightPos - 0.5) * 1.6 + float2(-0.32, -0.4));
+                float a = dot(light, normal);
+                float spec = pow(max(a, 0.0), 3.0) + 0.54 * pow(max(-a, 0.0), 4.0);
+                float dist = -sd / densityScale;
+                float rim = 1.0 - smoothstep(0.35, 1.65, dist);
+                float edge = 1.0 - smoothstep(0.0, 3.3, dist);
+                rgb *= 1.0 - edge * (0.19 + 0.09 * luma);
+                rgb += (rim * (0.12 + 0.74 * spec) + lens * 0.07 * spec);
+                float2 touch = (pixel - lightPos * resolution) / (densityScale * 44.0);
+                rgb += 0.11 * pressure * max(0.0, 1.0 - dot(touch, touch));
+                return half4(half3(clamp(rgb, 0.0, 1.0) * mask), half(mask));
             }
         """
     }
 }
 
-/**
- * Attaches live backdrop sampling + touch-reactive optical glint & elastic feedback to any View.
- * Uses fingerprint change detection & pooled blur buffers to avoid idle CPU redraw loops.
- */
+/** Keeps a glass background aligned without painting its own ancestors into the input. */
 internal class LiquidGlassBinder(
-    private val targetView: View,
-    private val backdropProvider: () -> View?,
+    private val target: View,
+    private val backdrop: () -> View?,
     val drawable: LiquidGlassDrawable,
     private val preset: LiquidGlassPreset,
-    private val fallbackBaseColor: Int,
-    private val interactiveElastic: Boolean = false
-) : ViewTreeObserver.OnPreDrawListener, View.OnAttachStateChangeListener, View.OnLayoutChangeListener {
-
-    private var captureBitmap: Bitmap? = null
-    private var captureCanvas: Canvas? = null
-    private var blurPixels: IntArray? = null
-    private var blurTmp: IntArray? = null
-    private val targetLoc = IntArray(2)
-    private val backdropLoc = IntArray(2)
-    private var lastCaptureMs = 0L
-    private var lastFingerprint = 0L
-    private var lastDx = Float.NaN
-    private var lastDy = Float.NaN
-    private var lastW = -1
-    private var lastH = -1
-    private var isSampling = false
-    private var attached = false
+    private val baseColor: Int
+) : ViewTreeObserver.OnPreDrawListener, View.OnAttachStateChangeListener {
+    private val at = IntArray(2)
+    private val from = IntArray(2)
+    private val previous = Rect()
+    private var frame: Bitmap? = null
+    private var pixels = IntArray(0)
+    private var tmp = IntArray(0)
+    private var lastTime = 0L
+    private var revision = -1
+    private var inkRevision = -1
+    private var lightInk = true
+    private val sample = IntArray(2)
+    private val opaque = Build.VERSION.SDK_INT >= 34 &&
+        target.context.getSystemService(android.app.UiModeManager::class.java)?.contrast?.let { it >= .75f } == true
+    private val adaptiveInk = target is TextView &&
+        (target.id == R.id.translationBall || target.id == R.id.tvPageIndicator)
     private var dirty = true
+    private val retry: () -> Unit = { if (target.isShown) target.postInvalidateOnAnimation() }
+    private val trailing = Runnable { target.invalidate() }
 
     fun attach() {
-        if (attached) return
-        attached = true
-        targetView.addOnAttachStateChangeListener(this)
-        targetView.addOnLayoutChangeListener(this)
-        if (targetView.isAttachedToWindow) {
-            targetView.viewTreeObserver.addOnPreDrawListener(this)
-        }
-        if (interactiveElastic) {
-            attachTouchFeedback()
-        }
-        targetView.post { captureNow(force = true) }
+        target.addOnAttachStateChangeListener(this)
+        if (target.isAttachedToWindow) onViewAttachedToWindow(target)
     }
 
     fun detach() {
-        if (!attached) return
-        attached = false
-        if (targetView.viewTreeObserver.isAlive) {
-            targetView.viewTreeObserver.removeOnPreDrawListener(this)
-        }
-        targetView.removeOnAttachStateChangeListener(this)
-        targetView.removeOnLayoutChangeListener(this)
+        target.removeOnAttachStateChangeListener(this)
+        onViewDetachedFromWindow(target)
+        drawable.setScene(null, 0, 0)
         drawable.updateBackdrop(null, invalidate = false)
-        captureBitmap?.recycle()
-        captureBitmap = null
-        captureCanvas = null
-        blurPixels = null
-        blurTmp = null
+        frame = null
+    }
+
+    override fun onViewAttachedToWindow(v: View) {
+        v.viewTreeObserver.addOnPreDrawListener(this)
+        markDirty()
+    }
+
+    override fun onViewDetachedFromWindow(v: View) {
+        if (v.viewTreeObserver.isAlive) v.viewTreeObserver.removeOnPreDrawListener(this)
+        target.removeCallbacks(trailing)
     }
 
     fun markDirty() {
         dirty = true
-    }
-
-    override fun onLayoutChange(
-        v: View?, left: Int, top: Int, right: Int, bottom: Int,
-        oldLeft: Int, oldTop: Int, oldRight: Int, oldBottom: Int
-    ) {
-        if (left != oldLeft || top != oldTop || right != oldRight || bottom != oldBottom) {
-            dirty = true
-        }
-    }
-
-    override fun onViewAttachedToWindow(v: View) {
-        if (v.viewTreeObserver.isAlive) {
-            v.viewTreeObserver.removeOnPreDrawListener(this)
-            v.viewTreeObserver.addOnPreDrawListener(this)
-        }
-        dirty = true
-        captureNow(force = true)
-    }
-
-    override fun onViewDetachedFromWindow(v: View) {
-        if (v.viewTreeObserver.isAlive) {
-            v.viewTreeObserver.removeOnPreDrawListener(this)
-        }
+        target.invalidate()
     }
 
     override fun onPreDraw(): Boolean {
-        captureNow(force = false)
-        return true
-    }
-
-    fun captureNow(force: Boolean) {
-        val backdropView = backdropProvider() ?: return
-        if (isSampling || targetView.visibility != View.VISIBLE || backdropView.visibility != View.VISIBLE) return
-        val w = targetView.width
-        val h = targetView.height
-        if (w < 4 || h < 4 || backdropView.width < 4 || backdropView.height < 4) return
-
-        targetView.getLocationInWindow(targetLoc)
-        backdropView.getLocationInWindow(backdropLoc)
-        val dx = (targetLoc[0] - backdropLoc[0]).toFloat()
-        val dy = (targetLoc[1] - backdropLoc[1]).toFloat()
-        val geometryChanged = dx != lastDx || dy != lastDy || w != lastW || h != lastH
-
+        if (opaque) return true
+        val source = backdrop() ?: return true
+        if (!target.isShown || !source.isShown || target.width < 2 || target.height < 2) return true
+        target.getLocationInWindow(at)
+        source.getLocationInWindow(from)
+        val x = at[0] - from[0]
+        val y = at[1] - from[1]
+        val w = target.width
+        val h = target.height
+        val scene = source as? GlassScene
+        if (adaptiveInk && scene != null && inkRevision != scene.revision) {
+            inkRevision = scene.revision
+            val luminance = scene.pageLight(at[0] + w / 2, at[1] + h / 2, sample)
+            // Hysteresis avoids flashing on mid-tone screentones. Switch plate and glyph atomically.
+            val next = when {
+                luminance > .73f -> false
+                luminance >= 0f && luminance < .43f -> true
+                else -> lightInk
+            }
+            if (next != lightInk) {
+                lightInk = next
+                drawable.setDarkMode(next)
+                val text = target as TextView
+                text.setTextColor(if (next) Color.WHITE else 0xFF151B26.toInt())
+                text.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+            }
+        }
+        if (scene != null && target.isHardwareAccelerated && drawable.canDrawLive()) {
+            drawable.setScene(scene, x, y, retry)
+            return true
+        }
+        drawable.setScene(null, 0, 0)
+        val changed = previous.left != x || previous.top != y || previous.width() != w || previous.height() != h
+        if (!dirty && !changed && revision == (scene?.revision ?: 0)) return true
+        // Bound software work on older phones. Schedule the trailing frame even after a short fling.
         val now = SystemClock.uptimeMillis()
-        val minInterval = if (preset == LiquidGlassPreset.CLEAR_LENS) 32L else 48L
-        if (!force && !dirty && !geometryChanged) {
-            // Never stall scrolling with periodic onPreDraw captures; refresh explicitly on idle/page change
-            return
-        } else if (!force && now - lastCaptureMs < minInterval) {
-            return
+        if (!dirty && now - lastTime < 48) {
+            target.removeCallbacks(trailing)
+            target.postDelayed(trailing, 48 - (now - lastTime))
+            return true
         }
-        lastCaptureMs = now
         dirty = false
-        lastDx = dx
-        lastDy = dy
-        lastW = w
-        lastH = h
-
-        val scale = when (preset) {
-            LiquidGlassPreset.CLEAR_LENS -> 0.85f
-            LiquidGlassPreset.SUBTLE_PILL -> 0.45f
-            else -> 0.28f
-        }
-        val bw = (w * scale).toInt().coerceIn(8, 360)
-        val bh = (h * scale).toInt().coerceIn(8, 360)
-
-        var bmp = captureBitmap
-        var oldToRecycle: Bitmap? = null
-        if (bmp == null || bmp.isRecycled || bmp.width != bw || bmp.height != bh) {
-            oldToRecycle = bmp
-            bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
-            captureBitmap = bmp
-            captureCanvas = Canvas(bmp)
-        }
-        val canvas = captureCanvas ?: return
-
-        isSampling = true
-        val prevVisibility = targetView.visibility
-        val sameSubtree = isDescendantOf(targetView, backdropView)
+        previous.set(x, y, x + w, y + h)
+        lastTime = now
+        revision = scene?.revision ?: 0
+        val scale = if (preset == LiquidGlassPreset.CLEAR_LENS) .55f else .22f
+        val bw = (w * scale).toInt().coerceIn(8, 204)
+        val bh = (h * scale).toInt().coerceIn(8, 128)
+        val bitmap = frame?.takeIf { it.width == bw && it.height == bh }
+            ?: Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888).also { frame = it }
         try {
-            if (sameSubtree) targetView.visibility = View.INVISIBLE
-            bmp.eraseColor(fallbackBaseColor)
-            val save = canvas.save()
-            canvas.scale(bw / w.toFloat(), bh / h.toFloat())
-            canvas.translate(-dx, -dy)
-            backdropView.draw(canvas)
-            canvas.restoreToCount(save)
-
-            val fp = computeSampleFingerprint(bmp)
-            if (!force && !geometryChanged && oldToRecycle == null && fp == lastFingerprint) {
-                return
+            bitmap.eraseColor(baseColor)
+            val canvas = Canvas(bitmap)
+            canvas.scale(bw.toFloat() / w, bh.toFloat() / h)
+            canvas.translate(-x.toFloat(), -y.toFloat())
+            if (scene != null) scene.drawBackdrop(canvas) else source.draw(canvas)
+            if (pixels.size < bw * bh) {
+                pixels = IntArray(bw * bh)
+                tmp = IntArray(bw * bh)
             }
-            lastFingerprint = fp
-
-            val blurRadius = when (preset) {
-                LiquidGlassPreset.CLEAR_LENS -> 0
-                LiquidGlassPreset.SUBTLE_PILL -> 2
-                LiquidGlassPreset.FLOATING_DOCK -> 4
-                LiquidGlassPreset.FROSTED_BAR -> 4
-                LiquidGlassPreset.READER_CAPSULE -> 5
-                LiquidGlassPreset.READER_DRAWER -> 7
-                LiquidGlassPreset.CARD_CAPTION -> 3
-            }
-            if (blurRadius > 0) {
-                val needed = bw * bh
-                var pBuf = blurPixels
-                var tBuf = blurTmp
-                if (pBuf == null || pBuf.size < needed) {
-                    pBuf = IntArray(needed)
-                    tBuf = IntArray(needed)
-                    blurPixels = pBuf
-                    blurTmp = tBuf
-                }
-                fastBoxBlur(bmp, blurRadius, pBuf, tBuf!!)
-            }
-            drawable.updateBackdrop(bmp, invalidate = force || geometryChanged || oldToRecycle != null)
-            oldToRecycle?.recycle()
-        } catch (_: Throwable) {
-            // Keep previous frame gracefully on transient hardware canvas states
-        } finally {
-            if (sameSubtree) targetView.visibility = prevVisibility
-            isSampling = false
+            fastBoxBlur(bitmap, if (preset == LiquidGlassPreset.CLEAR_LENS) 1 else 3, pixels, tmp)
+            drawable.updateBackdrop(bitmap)
+        } catch (_: RuntimeException) {
+            // A hardware-only bitmap cannot be replayed into a software Canvas.
+            drawable.updateBackdrop(null)
         }
-    }
-
-    private fun computeSampleFingerprint(bmp: Bitmap): Long {
-        val w = bmp.width
-        val h = bmp.height
-        var hash = 1125899906842597L
-        for (ry in 0..3) {
-            val y = ((ry + 0.5f) * h / 4f).toInt().coerceIn(0, h - 1)
-            for (rx in 0..3) {
-                val x = ((rx + 0.5f) * w / 4f).toInt().coerceIn(0, w - 1)
-                hash = hash * 31L + bmp.getPixel(x, y).toLong()
-            }
-        }
-        return hash
-    }
-
-    @SuppressLint("ClickableViewAccessibility")
-    private fun attachTouchFeedback() {
-        targetView.setOnTouchListener { v, event ->
-            val w = max(v.width.toFloat(), 1f)
-            val h = max(v.height.toFloat(), 1f)
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    drawable.setLightPosition(event.x / w, event.y / h)
-                    animateElastic(v, 0.95f, 90L)
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    drawable.setLightPosition(event.x / w, event.y / h)
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    drawable.resetLightPosition()
-                    animateElastic(v, 1.0f, 180L)
-                }
-            }
-            false
-        }
-    }
-
-    private fun animateElastic(view: View, scale: Float, durationMs: Long) {
-        if (!ValueAnimator.areAnimatorsEnabled()) return
-        view.animate().cancel()
-        view.animate()
-            .scaleX(scale)
-            .scaleY(scale)
-            .setDuration(durationMs)
-            .start()
-    }
-
-    private fun isDescendantOf(child: View, ancestor: View): Boolean {
-        var cur: Any? = child
-        while (cur is View) {
-            if (cur === ancestor) return true
-            cur = cur.parent
-        }
-        return false
+        return true
     }
 
     companion object {
@@ -957,92 +749,34 @@ internal class LiquidGlassBinder(
     }
 }
 
-/**
- * 4-orb ambient gradient backdrop synchronized with Windows BuildAmbientOrbLayer().
- */
 internal class AmbientGlassCanvasDrawable(private val dark: Boolean) : Drawable() {
-    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val orb1Paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val orb2Paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val orb3Paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val orb4Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val paint = Paint()
 
     override fun onBoundsChange(bounds: Rect) {
-        super.onBoundsChange(bounds)
-        val w = max(bounds.width().toFloat(), 1f)
-        val h = max(bounds.height().toFloat(), 1f)
-        val span = max(w, h)
-        bgPaint.shader = LinearGradient(
-            0f, 0f, w, h,
-            if (dark) intArrayOf(0xFF0A0F1C.toInt(), 0xFF0F172A.toInt(), 0xFF131B30.toInt())
-            else intArrayOf(0xFFF0F5FD.toInt(), 0xFFEAF1FC.toInt(), 0xFFF3EFFB.toInt()),
-            floatArrayOf(0f, 0.5f, 1f),
-            Shader.TileMode.CLAMP
-        )
-        // Orb 1: Top-left blue (#943A9EFF)
-        orb1Paint.shader = RadialGradient(
-            w * 0.10f, h * 0.12f, span * 0.48f,
-            if (dark) 0x823A9EFF.toInt() else 0x743A9EFF,
-            0x003A9EFF,
-            Shader.TileMode.CLAMP
-        )
-        // Orb 2: Center-left indigo/purple (#888A6EFF)
-        orb2Paint.shader = RadialGradient(
-            w * 0.14f, h * 0.62f, span * 0.44f,
-            if (dark) 0x768A6EFF else 0x6A8A6EFF,
-            0x008A6EFF,
-            Shader.TileMode.CLAMP
-        )
-        // Orb 3: Top-right cyan (#8022C5F6)
-        orb3Paint.shader = RadialGradient(
-            w * 0.88f, h * 0.14f, span * 0.50f,
-            if (dark) 0x7022C5F6 else 0x6422C5F6,
-            0x0022C5F6,
-            Shader.TileMode.CLAMP
-        )
-        // Orb 4: Bottom-right violet (#6CC484FC)
-        orb4Paint.shader = RadialGradient(
-            w * 0.86f, h * 0.86f, span * 0.46f,
-            if (dark) 0x60C484FC else 0x56C484FC,
-            0x00C484FC,
-            Shader.TileMode.CLAMP
-        )
+        paint.shader = LinearGradient(0f, 0f, bounds.width().toFloat(), bounds.height().toFloat(),
+            if (dark) 0xFF15181F.toInt() else 0xFFF8F9FC.toInt(),
+            if (dark) 0xFF101116.toInt() else 0xFFF0F2F7.toInt(), Shader.TileMode.CLAMP)
     }
-
-    override fun draw(canvas: Canvas) {
-        canvas.drawRect(bounds, bgPaint)
-        canvas.drawRect(bounds, orb1Paint)
-        canvas.drawRect(bounds, orb2Paint)
-        canvas.drawRect(bounds, orb3Paint)
-        canvas.drawRect(bounds, orb4Paint)
-    }
-
-    override fun setAlpha(alpha: Int) { bgPaint.alpha = alpha }
-    override fun setColorFilter(colorFilter: ColorFilter?) { bgPaint.colorFilter = colorFilter }
+    override fun draw(canvas: Canvas) = canvas.drawRect(bounds, paint)
+    override fun setAlpha(alpha: Int) { paint.alpha = alpha }
+    override fun setColorFilter(filter: ColorFilter?) { paint.colorFilter = filter }
     @Deprecated("Android drawable compatibility")
-    override fun getOpacity(): Int = PixelFormat.OPAQUE
+    override fun getOpacity() = PixelFormat.OPAQUE
 }
 
-/**
- * Floating Liquid Glass vertical scrollbar thumb overlay for RecyclerViews,
- * synchronized with Windows' floating glass ScrollBar (v1.5.5+).
- */
+/** A non-refracting position indicator, independent of the lens input. */
 internal class LiquidGlassScrollbarDecoration(
     private val recyclerView: RecyclerView
 ) : RecyclerView.ItemDecoration() {
 
     private val density = recyclerView.resources.displayMetrics.density
     private val thumbPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-    private val glossPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val thumbRect = RectF()
-    private val glossRect = RectF()
     private var alphaProgress = 0f
-    private var scrolling = false
+    private var fadingOut = false
     private var fadeAnim: ValueAnimator? = null
 
     private val hideRunnable = Runnable {
-        scrolling = false
         animateAlphaTo(0f, 360L)
     }
 
@@ -1073,8 +807,7 @@ internal class LiquidGlassScrollbarDecoration(
 
     private fun showThumb() {
         recyclerView.removeCallbacks(hideRunnable)
-        scrolling = true
-        if (alphaProgress < 0.99f) {
+        if (alphaProgress < 0.99f && (fadeAnim?.isRunning != true || fadingOut)) {
             animateAlphaTo(1f, 120L)
         } else {
             recyclerView.invalidate()
@@ -1088,7 +821,13 @@ internal class LiquidGlassScrollbarDecoration(
     }
 
     private fun animateAlphaTo(target: Float, duration: Long) {
+        fadingOut = target == 0f
         fadeAnim?.cancel()
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            alphaProgress = target
+            recyclerView.invalidate()
+            return
+        }
         fadeAnim = ValueAnimator.ofFloat(alphaProgress, target).apply {
             this.duration = duration
             addUpdateListener {
@@ -1116,43 +855,20 @@ internal class LiquidGlassScrollbarDecoration(
         val ratio = (offset.toFloat() / scrollable.toFloat()).coerceIn(0f, 1f)
         val top = trackTop + ratio * (trackH - thumbH)
 
-        val thumbW = (if (scrolling) 8.5f else 6.5f) * density
-        val right = parent.width - 5f * density
-        val left = right - thumbW
-        val radius = thumbW * 0.5f
-        thumbRect.set(left, top, right, top + thumbH)
-
-        val a = (alphaProgress * 255f).toInt().coerceIn(0, 255)
-        thumbPaint.shader = LinearGradient(
-            left, top, right, top + thumbH,
-            if (dark) intArrayOf(0xB856B4FF.toInt(), 0x942D7AE6.toInt())
-            else intArrayOf(0xC83A9BFF.toInt(), 0xA81D72DA.toInt()),
-            null,
-            Shader.TileMode.CLAMP
-        )
-        thumbPaint.alpha = a
-        canvas.drawRoundRect(thumbRect, radius, radius, thumbPaint)
-
-        // Top gloss highlight matching Windows Liquid Glass scrollbar
-        val glossH = min(16f * density, thumbH * 0.35f)
-        glossRect.set(left + density * 0.8f, top + density * 0.8f, right - density * 0.8f, top + glossH)
-        glossPaint.shader = LinearGradient(
-            left, top, left, top + glossH,
-            intArrayOf(0x78FFFFFF, 0x00FFFFFF),
-            null,
-            Shader.TileMode.CLAMP
-        )
-        glossPaint.alpha = a
-        canvas.drawRoundRect(glossRect, radius, radius, glossPaint)
-
-        rimPaint.strokeWidth = max(0.9f * density, 1f)
-        rimPaint.color = if (dark) 0x96FFFFFF.toInt() else 0xD8FFFFFF.toInt()
-        rimPaint.alpha = (a * 0.75f).toInt()
-        canvas.drawRoundRect(thumbRect, radius, radius, rimPaint)
+        val thumbW = 4f * density
+        val right = parent.width - 4f * density
+        thumbRect.set(right - thumbW, top, right, top + thumbH)
+        thumbPaint.color = if (dark) Color.WHITE else 0xFF1A1E27.toInt()
+        thumbPaint.alpha = (alphaProgress * 145).toInt()
+        canvas.drawRoundRect(thumbRect, thumbW / 2f, thumbW / 2f, thumbPaint)
     }
 }
 
 internal fun RecyclerView.attachLiquidGlassScrollbar() {
+    if (!com.arkreader.comic.ArkReaderApp.instance.prefs.glassMaterial) {
+        isVerticalScrollBarEnabled = true
+        return
+    }
     val existing = getTag(R.id.tag_glass_scrollbar) as? LiquidGlassScrollbarDecoration
     if (existing != null) return
     isVerticalScrollBarEnabled = false
@@ -1166,7 +882,6 @@ internal fun View.applyLiquidGlass(
     preset: LiquidGlassPreset,
     cornerRadiusDp: Float,
     forceDark: Boolean = false,
-    interactiveElastic: Boolean = false,
     elevationDp: Float = 6f
 ): LiquidGlassDrawable {
     detachLiquidGlass()
@@ -1176,13 +891,13 @@ internal fun View.applyLiquidGlass(
         density = resources.displayMetrics.density,
         preset = preset,
         cornerRadiusDp = cornerRadiusDp,
-        dark = dark,
-        forceDark = forceDark
+        dark = effectiveDark,
+        forceDark = forceDark && id != R.id.translationBall && id != R.id.tvPageIndicator
     )
     background = drawable
     elevation = elevationDp * resources.displayMetrics.density
     val baseColor = if (effectiveDark) 0xFF0A0F1C.toInt() else 0xFFEAF1FC.toInt()
-    val binder = LiquidGlassBinder(this, backdropProvider, drawable, preset, baseColor, interactiveElastic)
+    val binder = LiquidGlassBinder(this, backdropProvider, drawable, preset, baseColor)
     setTag(R.id.tag_liquid_glass_binder, binder)
     binder.attach()
     return drawable
@@ -1193,14 +908,12 @@ internal fun View.applyLiquidGlass(
     preset: LiquidGlassPreset,
     cornerRadiusDp: Float,
     forceDark: Boolean = false,
-    interactiveElastic: Boolean = false,
     elevationDp: Float = 6f
 ): LiquidGlassDrawable = applyLiquidGlass(
     backdropProvider = { backdropView },
     preset = preset,
     cornerRadiusDp = cornerRadiusDp,
     forceDark = forceDark,
-    interactiveElastic = interactiveElastic,
     elevationDp = elevationDp
 )
 
@@ -1215,101 +928,67 @@ internal fun View.detachLiquidGlass() {
 internal fun View.refreshLiquidGlassBackdrop() {
     val binder = getTag(R.id.tag_liquid_glass_binder) as? LiquidGlassBinder ?: return
     binder.markDirty()
-    binder.captureNow(force = true)
 }
 
-private val captionSliceCache = object : LruCache<Int, Bitmap>(96) {}
-private val captionBlurExecutor = Executors.newFixedThreadPool(2)
-private val captionMainHandler = Handler(Looper.getMainLooper())
+/** Observe the activity's gesture stream. Children keep their own click, scroll and drag handlers. */
+internal class GlassTouch {
+    private val bounds = Rect()
+    private var active: View? = null
+    private var animation: ValueAnimator? = null
+    private var amount = 0f
 
-/**
- * Applies Liquid Glass caption backdrop directly from a comic card's cover Bitmap,
- * computing the exact centerCrop (1:1.45) bottom region off the main thread with LRU caching
- * so RecyclerView vertical scrolling stays butter-smooth (zero main-thread blur).
- */
-internal fun View.applyCoverCaptionLiquidGlass(
-    coverBitmap: Bitmap?,
-    cornerRadiusDp: Float = 12.5f,
-    cardAspectRatio: Float = 1.45f
-) {
-    detachLiquidGlass()
-    val dark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-    val existing = background as? LiquidGlassDrawable
-    val drawable = if (existing != null) {
-        existing.setDarkMode(dark)
-        existing
-    } else {
-        LiquidGlassDrawable(
-            density = resources.displayMetrics.density,
-            preset = LiquidGlassPreset.CARD_CAPTION,
-            cornerRadiusDp = cornerRadiusDp,
-            dark = dark,
-            forceDark = false
-        ).also { background = it }
-    }
-    elevation = 3f * resources.displayMetrics.density
-    if (coverBitmap == null || coverBitmap.isRecycled || coverBitmap.width < 4 || coverBitmap.height < 8) {
-        setTag(R.id.tag_caption_slice_bmp, null)
-        drawable.updateBackdrop(null)
-        return
-    }
-
-    val cacheKey = System.identityHashCode(coverBitmap)
-    setTag(R.id.tag_caption_slice_bmp, cacheKey)
-    captionSliceCache.get(cacheKey)?.takeIf { !it.isRecycled }?.let { cached ->
-        drawable.updateBackdrop(cached)
-        return
-    }
-
-    // Offload slice extraction & CPU blur to background thread to avoid scroll jank
-    captionBlurExecutor.execute {
-        if (coverBitmap.isRecycled) return@execute
-        val slice = runCatching {
-            val bw = coverBitmap.width.toFloat()
-            val bh = coverBitmap.height.toFloat()
-            val targetRatio = 1f / cardAspectRatio
-            val bmpRatio = bw / bh
-            val cropLeft: Int
-            val cropTop: Int
-            val cropRight: Int
-            val cropBottom: Int
-            if (bmpRatio > targetRatio) {
-                val visibleW = (bh * targetRatio).toInt().coerceIn(4, coverBitmap.width)
-                val x0 = ((coverBitmap.width - visibleW) / 2).coerceAtLeast(0)
-                cropLeft = x0
-                cropRight = (x0 + visibleW).coerceAtMost(coverBitmap.width)
-                cropTop = 0
-                cropBottom = coverBitmap.height
-            } else {
-                val visibleH = (bw / targetRatio).toInt().coerceIn(8, coverBitmap.height)
-                val y0 = ((coverBitmap.height - visibleH) / 2).coerceAtLeast(0)
-                cropLeft = 0
-                cropRight = coverBitmap.width
-                cropTop = y0
-                cropBottom = (y0 + visibleH).coerceAtMost(coverBitmap.height)
+    fun dispatch(event: MotionEvent, vararg candidates: View?) {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            clear()
+            if (!ValueAnimator.areAnimatorsEnabled()) return
+            active = candidates.firstOrNull {
+                it != null && it.background is LiquidGlassDrawable && it.isShown &&
+                    it.getGlobalVisibleRect(bounds) && bounds.contains(event.x.toInt(), event.y.toInt())
             }
-            val visibleH = (cropBottom - cropTop).coerceAtLeast(8)
-            val sliceH = (visibleH * 0.30f).toInt().coerceAtLeast(4)
-            val startY = (cropBottom - sliceH).coerceAtLeast(cropTop)
-
-            val targetW = 72
-            val targetH = 28
-            val out = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(out)
-            canvas.drawBitmap(
-                coverBitmap,
-                Rect(cropLeft, startY, cropRight, cropBottom),
-                Rect(0, 0, targetW, targetH),
-                Paint(Paint.FILTER_BITMAP_FLAG)
-            )
-            LiquidGlassBinder.blurBitmapInPlace(out, 2)
-            out
-        }.getOrNull() ?: return@execute
-        captionSliceCache.put(cacheKey, slice)
-        captionMainHandler.post {
-            if (getTag(R.id.tag_caption_slice_bmp) == cacheKey && !slice.isRecycled) {
-                drawable.updateBackdrop(slice)
-            }
+            if (active != null) animate(true)
         }
+        val view = active ?: return
+        val glass = view.background as? LiquidGlassDrawable ?: return clear()
+        view.getGlobalVisibleRect(bounds)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE ->
+                glass.setLightPosition((event.x - bounds.left) / max(1, view.width),
+                    (event.y - bounds.top) / max(1, view.height))
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> animate(false)
+        }
+    }
+
+    private fun animate(press: Boolean) {
+        val view = active ?: return
+        val glass = view.background as? LiquidGlassDrawable ?: return
+        animation?.cancel()
+        animation = ValueAnimator.ofFloat(amount, if (press) 1f else 0f).apply {
+            duration = if (press) 92L else 270L
+            if (!press) interpolator = OvershootInterpolator(1.15f)
+            addUpdateListener {
+                amount = it.animatedValue as Float
+                val dip = view.resources.displayMetrics.density
+                view.scaleX = 1f - amount * min(.045f, 3f * dip / max(1, view.width))
+                view.scaleY = 1f - amount * .035f
+                glass.setPressure(amount)
+                if (!press && it.animatedFraction == 1f) {
+                    glass.resetLightPosition()
+                    active = null
+                }
+            }
+            start()
+        }
+    }
+
+    fun clear() {
+        animation?.cancel()
+        animation = null
+        active?.let { v ->
+            v.scaleX = 1f
+            v.scaleY = 1f
+            (v.background as? LiquidGlassDrawable)?.apply { resetLightPosition(); setPressure(0f) }
+        }
+        active = null
+        amount = 0f
     }
 }

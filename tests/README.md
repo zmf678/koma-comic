@@ -2,6 +2,10 @@
 
 从项目根目录运行。Android 测试会在目标应用内创建临时书库、生成样书并测试数据库升级，只在独立测试模拟器上运行。Windows 测试把进度写入单独的临时目录。
 
+液态玻璃的[双端离屏采样和对比度实验](../docs/liquid-glass/evidence.md)有独立入口。运行 `node tests/glass-contrast.cjs` 可复算已记录的 v1.6.0 样本。它不会启动应用，也不会测量当前构建。
+
+预览版基线和两个取景路径的差异见[重构记录](../docs/liquid-glass/preview.md)。Android 测试程序仍指向普通 Debug 包，独立的 `glassPreview` 包用于手动对照。
+
 ## 快速检查
 
 ```powershell
@@ -24,17 +28,18 @@ adb -s $serial install -r build/reader-test/probe.apk
 adb -s $serial shell am instrument -w -e mode fresh org.koma.audit/.Probe
 ```
 
-覆盖升级单独用一个空白模拟器。把旧版和新版 APK 路径换成测试用包，在同一设备内按以下顺序运行，两个阶段之间保留所有数据。默认用 v1.5.8 的数据库版本 7 验证覆盖升级。若要验证版本 6 的遗留失效书签，可改用 v1.5.7，并把 seed158 换成 seed。
+覆盖升级单独用一个空白模拟器。把旧版和新版 APK 路径换成测试用包，在同一设备内按以下顺序运行，两个阶段之间保留所有数据。默认用 v1.6.0 的数据库版本 7 验证覆盖升级。seed158 同时适用于 v1.5.8 和 v1.6.0，会在独立测试环境中开启玻璃并检查覆盖后是否保留。若要验证版本 6 的遗留失效书签，可改用 v1.5.7，并把 seed158 换成 seed。
 
 ```powershell
-adb -s $serial install -r KomaComic-v1.5.8-android.apk
+adb -s $serial install -r KomaComic-v1.6.0-android.apk
 adb -s $serial install -r build/reader-test/probe.apk
 adb -s $serial shell am instrument -w -e mode seed158 org.koma.audit/.Probe
-adb -s $serial install -r KomaComic-v1.6.0-android.apk
+adb -s $serial shell am instrument -w -e mode checkSeed org.koma.audit/.Probe
+adb -s $serial install -r KomaComic-v1.6.1-android.apk
 adb -s $serial shell am instrument -w -e mode verify org.koma.audit/.Probe
 ```
 
-各阶段应分别打印 `ALL PASSED fresh`、`ALL PASSED seed158` 和 `ALL PASSED verify`。仅有 ADB 返回码 0 不能证明测试通过。测试在设备回环地址上使用受控的 HTTP 服务验证 PROPFIND、Basic 认证、单次 GET、401、503 和恢复。使用测试内容提供程序检查 SAF 子目录枚举。另有同名 CBZ 替换、损坏与修复、章节调序、书签、失败退出及成功打开章节的进度检查。
+各阶段应分别打印 `ALL PASSED fresh`、`ALL PASSED seed158`、`ALL PASSED checkSeed` 和 `ALL PASSED verify`。checkSeed 在覆盖安装前用新进程检查旧设置已落盘。仅有 ADB 返回码 0 不能证明测试通过。测试在设备回环地址上使用受控的 HTTP 服务验证 PROPFIND、Basic 认证、单次 GET、401、503 和恢复。使用测试内容提供程序检查 SAF 子目录枚举。另有同名 CBZ 替换、损坏与修复、章节调序、书签、失败退出及成功打开章节的进度检查。
 
 ## 双端共用 WebDAV 样本
 

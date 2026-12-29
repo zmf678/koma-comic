@@ -103,8 +103,8 @@ class SettingsActivity : AppCompatActivity() {
             renderSettings()
         }
         val versionName = runCatching {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.6.0"
-        }.getOrDefault("1.6.0")
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.6.1"
+        }.getOrDefault("1.6.1")
         addActionRow("关于页光 Koma", "开源本地 & WebDAV 漫画阅读器 (v$versionName)") {
             MaterialAlertDialogBuilder(this)
                 .setTitle("关于页光 Koma")

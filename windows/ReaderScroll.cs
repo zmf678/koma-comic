@@ -113,9 +113,64 @@ namespace KomaComic.Windows
             }));
         }
 
+        // Estimate local contrast from decoded pixels. No window readback or page decode here.
+        private readonly byte[] _glassPixels = new byte[9 * 9 * 4];
+        private double ReadPageLight(FrameworkElement plate)
+        {
+            if (!_readerOpen || !plate.IsVisible) return -1;
+            Point center = new Point(plate.ActualWidth * .5, plate.ActualHeight * .5);
+            try
+            {
+                if (InScrollMode() && _readerScrollStack.Children.Count > 0)
+                {
+                    Point inStack = plate.TranslatePoint(center, _readerScrollStack);
+                    Image page = _readerScrollStack.Children[FirstPageAt(inStack.Y)] as Image;
+                    return SamplePageLight(plate, center, page);
+                }
+                if (_readerSingleImg.IsVisible) return SamplePageLight(plate, center, _readerSingleImg);
+                double left = SamplePageLight(plate, center, _readerLeftImg);
+                return left >= 0 ? left : SamplePageLight(plate, center, _readerRightImg);
+            }
+            catch (InvalidOperationException) { return -1; } // Visual temporarily detached.
+        }
+
+        private double SamplePageLight(FrameworkElement plate, Point center, Image image)
+        {
+            if (image == null || !image.IsVisible || image.ActualWidth < 1 || image.ActualHeight < 1) return -1;
+            BitmapSource b = image.Source as BitmapSource;
+            if (b == null || b.PixelWidth < 9 || b.PixelHeight < 9) return -1;
+            int bytes;
+            if (b.Format == PixelFormats.Bgra32 || b.Format == PixelFormats.Pbgra32 ||
+                b.Format == PixelFormats.Bgr32) bytes = 4;
+            else if (b.Format == PixelFormats.Bgr24) bytes = 3;
+            else if (b.Format == PixelFormats.Gray8) bytes = 1;
+            else return -1;
+
+            Point p = plate.TranslatePoint(center, image);
+            double scale = Math.Min(image.ActualWidth / b.Width, image.ActualHeight / b.Height);
+            double u = (p.X - .5 * image.ActualWidth) / (scale * b.Width) + .5;
+            double v = (p.Y - .5 * image.ActualHeight) / (scale * b.Height) + .5;
+            if (!(u >= 0 && u < 1 && v >= 0 && v < 1)) return -1;
+            int x = Math.Min(b.PixelWidth - 9, Math.Max(0, (int)(u * b.PixelWidth) - 4));
+            int y = Math.Min(b.PixelHeight - 9, Math.Max(0, (int)(v * b.PixelHeight) - 4));
+            b.CopyPixels(new Int32Rect(x, y, 9, 9), _glassPixels, bytes * 9, 0);
+            double sum = 0;
+            for (int i = 0; i < bytes * 81; i += bytes)
+                sum += bytes == 1 ? _glassPixels[i] :
+                    .072 * _glassPixels[i] + .715 * _glassPixels[i + 1] + .213 * _glassPixels[i + 2];
+            return sum * (1.0 - _readerBrightnessScrim.Opacity) / (81.0 * 255);
+        }
+
+        private void RefreshReaderInk()
+        {
+            if (_readerPageBadge != null) _readerPageBadge.RefreshInk();
+            if (_readerTranslationBall != null) _readerTranslationBall.RefreshInk();
+        }
+
         private void OnReaderScrolled(object sender, ScrollChangedEventArgs e)
         {
             if (!InScrollMode() || _readerScrollViewer.ViewportHeight <= 0) return;
+            RefreshReaderInk();
             if (Math.Abs(ScrollPageWidth() - _scrollWidth) > 0.5)
             {
                 _scrollWidth = ScrollPageWidth();
@@ -204,6 +259,7 @@ namespace KomaComic.Windows
                 if (index <= _readerPageIdx) SeekScrollPage(_readerPageIdx, _scrollOffset);
             }
             target.Source = bitmap;
+            RefreshReaderInk();
             target.Tag = new ReaderImageState { Original = bitmap, PageIndex = index };
             if (index == _readerPageIdx)
             {

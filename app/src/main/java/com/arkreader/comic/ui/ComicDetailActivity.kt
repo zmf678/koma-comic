@@ -77,17 +77,8 @@ class ComicDetailActivity : AppCompatActivity() {
         binding.rvChapters.attachLiquidGlassScrollbar()
 
         applyLibraryMaterial(binding.root, binding.detailBackdrop, binding.detailContentRoot)
-        if (app.prefs.glassMaterial) {
-            val density = resources.displayMetrics.density
-            val dark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-            binding.coverCard.strokeColor = if (dark) 0x62FFFFFF else 0xECFFFFFF.toInt()
-            binding.coverCard.strokeWidth = (1.1f * density).toInt().coerceAtLeast(1)
-            binding.detailHeroCard.applyLiquidGlass(binding.detailBackdrop, LiquidGlassPreset.FROSTED_BAR, 20f, elevationDp = 5f)
-            binding.detailChapterCard.applyLiquidGlass(binding.detailBackdrop, LiquidGlassPreset.FROSTED_BAR, 18f, elevationDp = 4f)
-        } else {
-            binding.detailHeroCard.applyGlassPanelSurface(18f)
-            binding.detailChapterCard.applyGlassPanelSurface(18f)
-        }
+        binding.detailHeroCard.applyGlassPanelSurface(18f)
+        binding.detailChapterCard.applyGlassPanelSurface(18f)
 
         binding.btnRead.setOnClickListener {
             val c = comic ?: return@setOnClickListener

@@ -253,7 +253,17 @@ class ComicReaderActivity : AppCompatActivity() {
         }
     }
 
+    private val glassTouch = GlassTouch()
+
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        if (::binding.isInitialized && binding.readerScene.enabledGlass) {
+            glassTouch.dispatch(ev, binding.translationBall, binding.readerTopControls, binding.bottomCapsuleCard)
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
     override fun onPause() {
+        glassTouch.clear()
         readerForeground = false
         translationJob?.cancel()
         translationPrefetch?.cancel()
@@ -307,21 +317,16 @@ class ComicReaderActivity : AppCompatActivity() {
         binding.root.post {
             if (isDestroyed) return@post
             if (binding.bottomOverlay.visibility == View.VISIBLE) binding.bottomCapsuleCard.refreshLiquidGlassBackdrop()
-            if (binding.topOverlay.visibility == View.VISIBLE && binding.btnSpreadMatch.visibility == View.VISIBLE) {
-                binding.btnSpreadMatch.refreshLiquidGlassBackdrop()
-            }
+            if (binding.topOverlay.visibility == View.VISIBLE) binding.readerTopControls.refreshLiquidGlassBackdrop()
             if (binding.translationBall.visibility == View.VISIBLE) binding.translationBall.refreshLiquidGlassBackdrop()
             if (binding.tvPageIndicator.visibility == View.VISIBLE) binding.tvPageIndicator.refreshLiquidGlassBackdrop()
-            if (binding.tvTranslationState.visibility == View.VISIBLE) binding.tvTranslationState.refreshLiquidGlassBackdrop()
             if (binding.readerSettingsOverlay.visibility == View.VISIBLE) binding.readerSettingsPanel.refreshLiquidGlassBackdrop()
         }
     }
 
     private fun setupOverlayControls() {
         if (app.prefs.glassMaterial) {
-            val readerBackdrop: () -> View? = {
-                if (binding.rvVertical.visibility == View.VISIBLE) binding.rvVertical else binding.vpHorizontal
-            }
+            val readerBackdrop: () -> View? = { binding.readerScene }
             binding.bottomCapsuleCard.applyLiquidGlass(
                 backdropProvider = readerBackdrop,
                 preset = LiquidGlassPreset.READER_CAPSULE,
@@ -334,17 +339,21 @@ class ComicReaderActivity : AppCompatActivity() {
                 preset = LiquidGlassPreset.CLEAR_LENS,
                 cornerRadiusDp = 25f,
                 forceDark = true,
-                interactiveElastic = true,
                 elevationDp = 8f
             )
-            binding.btnSpreadMatch.applyLiquidGlass(
-                backdropProvider = readerBackdrop,
-                preset = LiquidGlassPreset.SUBTLE_PILL,
-                cornerRadiusDp = 16f,
-                forceDark = true,
-                interactiveElastic = true,
-                elevationDp = 4f
-            )
+            binding.topOverlay.background = null
+            val dp = resources.displayMetrics.density
+            binding.readerTopControls.apply {
+                setPadding((6 * dp).toInt(), (4 * dp).toInt(), (6 * dp).toInt(), (4 * dp).toInt())
+                applyLiquidGlass(readerBackdrop, LiquidGlassPreset.READER_CAPSULE, 30f, forceDark = true, elevationDp = 5f)
+            }
+            listOf(binding.btnBack, binding.btnReaderMore).forEach { button ->
+                button.layoutParams = button.layoutParams.apply { width = (48 * dp).toInt(); height = width }
+                button.setPadding((12 * dp).toInt(), (12 * dp).toInt(), (12 * dp).toInt(), (12 * dp).toInt())
+            }
+            binding.btnBack.background = binding.btnReaderMore.background?.constantState?.newDrawable()
+            binding.btnSpreadMatch.background = null
+            binding.tvReaderChapterTitle.setTextColor(0xFFE6ECF6.toInt())
             binding.tvPageIndicator.applyLiquidGlass(
                 backdropProvider = readerBackdrop,
                 preset = LiquidGlassPreset.SUBTLE_PILL,
@@ -352,20 +361,13 @@ class ComicReaderActivity : AppCompatActivity() {
                 forceDark = true,
                 elevationDp = 3f
             )
-            binding.tvTranslationState.applyLiquidGlass(
-                backdropProvider = readerBackdrop,
-                preset = LiquidGlassPreset.SUBTLE_PILL,
-                cornerRadiusDp = 16f,
-                forceDark = true,
-                elevationDp = 5f
-            )
-            binding.readerLoadingBox.applyLiquidGlass(
-                backdropProvider = readerBackdrop,
-                preset = LiquidGlassPreset.SUBTLE_PILL,
-                cornerRadiusDp = 16f,
-                forceDark = true,
-                elevationDp = 6f
-            )
+            // Transient status and loading text should stay quiet on any page.
+            listOf(binding.readerLoadingBox, binding.tvTranslationState).forEach { status ->
+                status.background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(0xED191C23.toInt())
+                    cornerRadius = 16f * resources.displayMetrics.density
+                }
+            }
             binding.readerSettingsPanel.applyLiquidGlass(
                 backdropProvider = readerBackdrop,
                 preset = LiquidGlassPreset.READER_DRAWER,
@@ -1269,11 +1271,27 @@ class ComicReaderActivity : AppCompatActivity() {
         setToolbarVisible(!toolbarVisible, animate = true)
     }
 
+    private fun bindGlassMotion(shell: View, plate: View, animate: Boolean) {
+        val lens = plate.background as? LiquidGlassDrawable ?: return
+        if (!animate) {
+            shell.animate().setUpdateListener(null)
+            lens.setReveal(1f)
+            return
+        }
+        shell.animate().setUpdateListener { lens.setReveal(shell.alpha.coerceIn(0f, 1f)) }
+    }
+
     private fun setToolbarVisible(visible: Boolean, animate: Boolean = true) {
         toolbarVisible = visible
         binding.topOverlay.animate().cancel()
         binding.bottomOverlay.animate().cancel()
         val smooth = animate && android.animation.ValueAnimator.areAnimatorsEnabled()
+        val glass = binding.readerScene.enabledGlass
+        val enter = if (glass) android.view.animation.OvershootInterpolator(.64f) else easeOutCubic
+        if (glass) {
+            bindGlassMotion(binding.topOverlay, binding.readerTopControls, smooth)
+            bindGlassMotion(binding.bottomOverlay, binding.bottomCapsuleCard, smooth)
+        }
         if (visible) {
             binding.topOverlay.visibility = View.VISIBLE
             binding.bottomOverlay.visibility = View.VISIBLE
@@ -1281,12 +1299,12 @@ class ComicReaderActivity : AppCompatActivity() {
             if (smooth) {
                 val topH = (if (binding.topOverlay.height > 0) binding.topOverlay.height else (72 * resources.displayMetrics.density).toInt()).toFloat()
                 val botH = (if (binding.bottomOverlay.height > 0) binding.bottomOverlay.height else (124 * resources.displayMetrics.density).toInt()).toFloat()
-                binding.topOverlay.translationY = -topH
+                binding.topOverlay.translationY = -topH * (if (glass) .48f else 1f)
                 binding.topOverlay.alpha = 0f
-                binding.topOverlay.animate().translationY(0f).alpha(1f).setDuration(260L).setInterpolator(easeOutCubic).start()
-                binding.bottomOverlay.translationY = botH
+                binding.topOverlay.animate().translationY(0f).alpha(1f).setDuration(260L).setInterpolator(enter).start()
+                binding.bottomOverlay.translationY = botH * (if (glass) .55f else 1f)
                 binding.bottomOverlay.alpha = 0f
-                binding.bottomOverlay.animate().translationY(0f).alpha(1f).setDuration(320L).setInterpolator(easeOutCubic).start()
+                binding.bottomOverlay.animate().translationY(0f).alpha(1f).setDuration(320L).setInterpolator(enter).start()
             } else {
                 binding.topOverlay.translationY = 0f
                 binding.topOverlay.alpha = 1f
@@ -1297,9 +1315,9 @@ class ComicReaderActivity : AppCompatActivity() {
             if (smooth && binding.bottomOverlay.visibility == View.VISIBLE) {
                 val topH = (if (binding.topOverlay.height > 0) binding.topOverlay.height else (72 * resources.displayMetrics.density).toInt()).toFloat()
                 val botH = (if (binding.bottomOverlay.height > 0) binding.bottomOverlay.height else (124 * resources.displayMetrics.density).toInt()).toFloat()
-                binding.topOverlay.animate().translationY(-topH).alpha(0f).setDuration(200L).setInterpolator(easeInCubic)
+                binding.topOverlay.animate().translationY(-topH * (if (glass) .48f else 1f)).alpha(0f).setDuration(200L).setInterpolator(easeInCubic)
                     .withEndAction { if (!toolbarVisible) binding.topOverlay.visibility = View.GONE }.start()
-                binding.bottomOverlay.animate().translationY(botH).alpha(0f).setDuration(230L).setInterpolator(easeInCubic)
+                binding.bottomOverlay.animate().translationY(botH * (if (glass) .55f else 1f)).alpha(0f).setDuration(230L).setInterpolator(easeInCubic)
                     .withEndAction { if (!toolbarVisible) binding.bottomOverlay.visibility = View.GONE }.start()
             } else {
                 binding.topOverlay.visibility = View.GONE
@@ -1313,7 +1331,7 @@ class ComicReaderActivity : AppCompatActivity() {
     @Suppress("DEPRECATION")
     private fun applySystemBarsForToolbarState(visible: Boolean) {
         val controller = WindowCompat.getInsetsController(window, binding.root)
-        window.statusBarColor = Color.TRANSPARENT
+        window.statusBarColor = if (visible && binding.readerScene.enabledGlass) 0x85000000.toInt() else Color.TRANSPARENT
         window.navigationBarColor = Color.TRANSPARENT
         controller.isAppearanceLightStatusBars = false
         controller.isAppearanceLightNavigationBars = false
@@ -1469,6 +1487,12 @@ class ComicReaderActivity : AppCompatActivity() {
         syncReaderSettingsPanelState()
         binding.readerSettingsOverlay.visibility = View.VISIBLE
         binding.translationBall.visibility = View.GONE
+        if (!android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            binding.readerSettingsPanel.translationX = 0f
+            binding.readerSettingsPanel.alpha = 1f
+            refreshReaderGlassChrome()
+            return
+        }
         val slidePx = 360f * resources.displayMetrics.density
         binding.readerSettingsPanel.translationX = slidePx
         binding.readerSettingsPanel.alpha = 0f

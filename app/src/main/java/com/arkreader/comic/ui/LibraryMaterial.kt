@@ -6,6 +6,7 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.ColorFilter
 import android.graphics.Paint
 import android.graphics.PixelFormat
@@ -73,7 +74,6 @@ internal fun applyLibraryMaterial(root: View, wallpaper: ImageView, vararg surfa
         // Keep custom wallpaper razor-sharp (zero blur); only Liquid Glass surfaces blur & refract locally
         wallpaper.setRenderEffect(null)
     }
-    // Synchronize wallpaper opacity with Windows PC (0.62 dark / 0.86 light) for crisp contrast
     wallpaper.alpha = when {
         hasWallpaper -> if (dark) 0.62f else 0.86f
         prefs.glassMaterial -> if (dark) 0.88f else 0.78f
@@ -90,93 +90,39 @@ internal fun applyLibraryMaterial(root: View, wallpaper: ImageView, vararg surfa
     }
 }
 
-/**
- * Applies Windows MakeCardBlock()-equivalent frosted glass or crisp bordered card styling to a MaterialCardView.
- */
+/** Content uses a quiet, legible surface even when navigation is translucent. */
 internal fun MaterialCardView.applyGlassCardStyle(cornerRadiusDp: Float = 16f) {
     val density = resources.displayMetrics.density
     val dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
     val glass = ArkReaderApp.instance.prefs.glassMaterial
     radius = cornerRadiusDp * density
-    if (glass) {
-        setCardBackgroundColor(
-            if (dark) 0xBC182234.toInt() else 0xDAFFFFFF.toInt()
-        )
-        strokeWidth = (1.1f * density).toInt().coerceAtLeast(1)
-        strokeColor = if (dark) 0x52FFFFFF else 0xE8FFFFFF.toInt()
-        cardElevation = 4f * density
-    } else {
-        setCardBackgroundColor(context.getColor(R.color.surface_card))
-        strokeWidth = (1f * density).toInt().coerceAtLeast(1)
-        strokeColor = context.getColor(R.color.surface_border)
-        cardElevation = if (dark) 0f else 1.5f * density
-    }
+    setCardBackgroundColor(context.getColor(R.color.surface_card))
+    strokeWidth = if (glass) 0 else density.toInt().coerceAtLeast(1)
+    strokeColor = context.getColor(R.color.surface_border)
+    cardElevation = if (dark || glass) 0f else 1.5f * density
 }
 
-/**
- * Applies Windows Brush.BgElevated + Brush.Border gradient surface to any View container.
- */
 internal fun View.applyGlassPanelSurface(cornerRadiusDp: Float = 18f) {
     val density = resources.displayMetrics.density
-    val dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-    val glass = ArkReaderApp.instance.prefs.glassMaterial
-    background = if (glass) {
-        GradientDrawable(
-            GradientDrawable.Orientation.TL_BR,
-            if (dark) intArrayOf(0xC41E293E.toInt(), 0xAC131B2B.toInt())
-            else intArrayOf(0xE4FFFFFF.toInt(), 0xC6F6FAFF.toInt())
-        ).apply {
-            cornerRadius = cornerRadiusDp * density
-            setStroke((1.1f * density).toInt().coerceAtLeast(1), if (dark) 0x58FFFFFF else 0xECFFFFFF.toInt())
-        }
-    } else {
-        GradientDrawable().apply {
-            cornerRadius = cornerRadiusDp * density
-            setColor(context.getColor(R.color.surface_card))
-            setStroke((1f * density).toInt().coerceAtLeast(1), context.getColor(R.color.surface_border))
-        }
-    }
-    elevation = (if (glass) 4f else if (dark) 0f else 1.5f) * density
-}
-
-/**
- * Styles an inline action pill button to match Windows LiquidGlassSurface(SubtlePill) or bordered surface pill.
- */
-internal fun View.applyGlassActionPill(backdrop: View?, cornerRadiusDp: Float = 16f) {
-    val density = resources.displayMetrics.density
-    val dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-    if (ArkReaderApp.instance.prefs.glassMaterial && backdrop != null) {
-        applyLiquidGlass(
-            backdropView = backdrop,
-            preset = LiquidGlassPreset.SUBTLE_PILL,
-            cornerRadiusDp = cornerRadiusDp,
-            interactiveElastic = true,
-            elevationDp = 4f
-        )
-        return
-    }
-    detachLiquidGlass()
     background = GradientDrawable().apply {
         cornerRadius = cornerRadiusDp * density
-        setColor(context.getColor(R.color.surface_pill))
-        setStroke((1f * density).toInt().coerceAtLeast(1), context.getColor(R.color.surface_border))
+        setColor(context.getColor(R.color.surface_card))
+        setStroke(density.toInt().coerceAtLeast(1), context.getColor(R.color.surface_border))
     }
-    elevation = (if (dark) 0f else 1f) * density
+    elevation = 0f
 }
 
 internal fun ImageView.showCoverLoading(loading: Boolean) {
     setImageDrawable(CoverStatusDrawable(context, if (loading) "加载中" else "暂无封面"))
 }
 
-internal fun ImageView.finishCover(bitmap: Bitmap?, onReady: ((Bitmap?) -> Unit)? = null) {
+internal fun ImageView.finishCover(bitmap: Bitmap?) {
     if (bitmap == null) {
         showCoverLoading(false)
-        onReady?.invoke(null)
         return
     }
     val transition = drawable is CoverStatusDrawable
     setImageBitmap(bitmap)
-    onReady?.invoke(bitmap)
     if (transition && android.animation.ValueAnimator.areAnimatorsEnabled()) {
         animate().cancel()
         alpha = 0.64f
@@ -211,13 +157,14 @@ internal fun Chip.applyGlassChip() {
     val dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
     val glass = ArkReaderApp.instance.prefs.glassMaterial
     if (glass) {
+        val checked = intArrayOf(android.R.attr.state_checked)
         chipBackgroundColor = ColorStateList(
-            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-            if (dark) intArrayOf(0x9638A3FF.toInt(), 0xB81E2B44.toInt())
-            else intArrayOf(0xE0D4E9FF.toInt(), 0xDCFFFFFF.toInt())
+            arrayOf(checked, intArrayOf()),
+            intArrayOf(if (dark) 0x383F9CFF else 0x1B146CE5, android.graphics.Color.TRANSPARENT)
         )
-        chipStrokeWidth = resources.displayMetrics.density
-        chipStrokeColor = ColorStateList.valueOf(if (dark) 0x5EFFFFFF else 0xE6FFFFFF.toInt())
+        setTextColor(ColorStateList(arrayOf(checked, intArrayOf()), intArrayOf(
+            if (dark) 0xFFB9DBFF.toInt() else 0xFF093F91.toInt(), context.getColor(R.color.text_primary))))
+        chipStrokeWidth = 0f
     } else {
         chipBackgroundColor = ColorStateList(
             arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
@@ -244,7 +191,6 @@ internal fun applyFloatingDock(capsule: View, settings: View?, backdrop: View? =
                 backdrop,
                 LiquidGlassPreset.FLOATING_DOCK,
                 28f,
-                interactiveElastic = true,
                 elevationDp = 7f
             )
             orb.setSelectedGlow(settings.isSelected)
@@ -282,17 +228,19 @@ internal fun applyMainGlassChrome(
     searchPill: View?,
     browseBar: View?,
     bottomNav: View?,
-    profileButton: View?
+    tools: View
 ) {
     val enabled = ArkReaderApp.instance.prefs.glassMaterial
     val density = backdrop.resources.displayMetrics.density
     val dark = backdrop.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+    bottomNav?.clipToOutline = true
     if (enabled) {
-        searchPill?.applyLiquidGlass(backdrop, LiquidGlassPreset.FROSTED_BAR, 22f, elevationDp = 4f)
+        searchPill?.applyLiquidGlass(backdrop, LiquidGlassPreset.FROSTED_BAR, 24f, elevationDp = 4f)
         browseBar?.applyLiquidGlass(backdrop, LiquidGlassPreset.FROSTED_BAR, 20f, elevationDp = 4f)
-        bottomNav?.applyLiquidGlass(backdrop, LiquidGlassPreset.FLOATING_DOCK, 28f, elevationDp = 8f)
-        profileButton?.applyLiquidGlass(backdrop, LiquidGlassPreset.FLOATING_DOCK, 24f, interactiveElastic = true, elevationDp = 5f)
+        bottomNav?.applyLiquidGlass(backdrop, LiquidGlassPreset.FLOATING_DOCK, 50f, elevationDp = 7f)
+        tools.applyLiquidGlass(backdrop, LiquidGlassPreset.SUBTLE_PILL, 24f, elevationDp = 4f)
     } else {
+        tools.applyGlassPanelSurface(24f)
         searchPill?.apply {
             detachLiquidGlass()
             setBackgroundResource(R.drawable.bg_search_pill)
@@ -316,6 +264,30 @@ internal fun applyMainGlassChrome(
             }
             elevation = 6f * density
         }
-        profileButton?.detachLiquidGlass()
+    }
+}
+
+internal fun com.google.android.material.navigation.NavigationBarView.applyNavigationInk(inactive: Boolean = false) {
+    val dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+    val active = if (dark) 0xFFB1D8FF.toInt() else 0xFF063D91.toInt()
+    val ink = context.getColor(R.color.text_primary)
+    val states = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+        intArrayOf(if (inactive) ink else active, ink))
+    setItemActiveIndicatorEnabled(false)
+    itemIconTintList = states
+    itemTextColor = states
+    val density = resources.displayMetrics.density
+    val inset = (5f * density).toInt()
+    itemBackground = StateListDrawable().apply {
+        val activePlate = GradientDrawable().apply {
+            cornerRadius = 40f * density
+            setColor(if (inactive) Color.TRANSPARENT else if (dark) 0x386BBAFF else 0x1E2375F0)
+        }
+        addState(intArrayOf(android.R.attr.state_checked), android.graphics.drawable.InsetDrawable(activePlate, inset))
+        addState(intArrayOf(), android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+        if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            setEnterFadeDuration(150)
+            setExitFadeDuration(110)
+        }
     }
 }

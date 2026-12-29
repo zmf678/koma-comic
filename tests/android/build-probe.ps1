@@ -23,7 +23,7 @@ function Invoke-ProbeCompiler {
 }
 Push-Location $work
 try {
-    Invoke-ProbeCompiler 'javac' '-proc:none' '-Xlint:-options' --release 8 -encoding UTF-8 -d classes -classpath "$android;$classes;$kotlin" "$PSScriptRoot\Probe.java"
+    Invoke-ProbeCompiler 'javac' '-proc:none' '-Xlint:-options' --release 8 -encoding UTF-8 -d classes -classpath "$android;$classes;$kotlin" "$PSScriptRoot\Probe.java" "$PSScriptRoot\GlassProbe.java"
     Invoke-ProbeCompiler 'jar' cf probe.jar -C classes .
     Invoke-ProbeCompiler "$tools\d8.bat" --min-api 28 --lib $android --output dex probe.jar
     Invoke-ProbeCompiler "$tools\aapt.exe" package -f -M "$PSScriptRoot\AndroidManifest.xml" -I $android -F raw.apk dex

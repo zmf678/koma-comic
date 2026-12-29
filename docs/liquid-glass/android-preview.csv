@@ -1,0 +1,13 @@
+case,gray,center,ink,contrast
+search-light,0,#BEBFC1,#151B26,9.38
+search-light,128,#CBCCCE,#151B26,10.74
+search-light,255,#FDFDFF,#151B26,16.99
+search-dark,0,#06070B,#EEF2F8,17.92
+search-dark,128,#3D4045,#EEF2F8,9.26
+search-dark,255,#4F5259,#EEF2F8,6.97
+page,0,#06070B,#E1EAF8,16.61
+page,128,#3D4045,#E1EAF8,8.59
+page,255,#4F5259,#E1EAF8,6.46
+translate,0,#06070B,#FFFFFF,20.13
+translate,128,#3D4045,#FFFFFF,10.41
+translate,255,#4F5259,#FFFFFF,7.83

@@ -54,12 +54,11 @@ namespace KomaComic.Windows
             var text = new FrameworkElementFactory(typeof(ContentPresenter));
             text.SetValue(ContentPresenter.HorizontalAlignmentProperty, HorizontalAlignment.Center);
             text.SetValue(ContentPresenter.VerticalAlignmentProperty, VerticalAlignment.Center);
-            text.SetValue(UIElement.EffectProperty, new DropShadowEffect { Color = Colors.Black, ShadowDepth = 1, BlurRadius = 5, Opacity = 0.72 });
             surface.AppendChild(text);
             var template = new ControlTemplate(typeof(Button)) { VisualTree = surface };
             ballBtn.Template = template;
 
-            // High-clarity crystal Liquid Glass lens (ClearLens preset: 0 frost, crisp edge-only SDF refraction + dispersion)
+            // A small adaptive plate. Menu items stay outside its sample subtree.
             var glassOrb = new LiquidGlassSurface(_readerViewport, LiquidGlassPreset.ClearLens, 25, true, true)
             {
                 Width = 50,

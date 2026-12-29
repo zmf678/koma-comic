@@ -60,7 +60,7 @@ class MainSettingsPanel(
 
         addSectionTitle(root, "外观与显示")
         addCardGroup(root) { group ->
-            addSwitchRow(group, "液态玻璃", "使用半透明光学材质、光泽边缘与通透壁纸", prefs.glassMaterial) {
+            addSwitchRow(group, "液态玻璃", "导航和阅读工具栏随画面变化，书名显示在封面下方", prefs.glassMaterial) {
                 prefs.glassMaterial = it
                 activity.recreate()
             }
