@@ -7,7 +7,6 @@ import android.widget.Toast
 import androidx.fragment.app.FragmentActivity
 import com.arkreader.comic.ArkReaderApp
 import com.arkreader.comic.data.Bookshelf
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.textfield.TextInputEditText
 
 internal fun FragmentActivity.openComicWebsite(url: String) {
@@ -27,7 +26,7 @@ internal fun FragmentActivity.showComicBookshelves(comicId: Long, onSaved: () ->
     val db = ArkReaderApp.instance.db
     val shelves = db.getBookshelves()
     val selected = db.getBookshelfIdsForComic(comicId).toMutableSet()
-    MaterialAlertDialogBuilder(this)
+    KomaDialogBuilder(this)
         .setTitle("管理书架")
         .setMultiChoiceItems(shelves.map { it.name }.toTypedArray(), BooleanArray(shelves.size) { shelves[it].id in selected }) {
             _, index, checked ->
@@ -41,7 +40,7 @@ internal fun FragmentActivity.showComicBookshelves(comicId: Long, onSaved: () ->
         }
         .setNeutralButton("新建书架") { _, _ ->
             val name = TextInputEditText(this)
-            val dialog = MaterialAlertDialogBuilder(this)
+            val dialog = KomaDialogBuilder(this)
                 .setTitle("新建书架")
                 .setView(name)
                 .setNegativeButton("取消", null)

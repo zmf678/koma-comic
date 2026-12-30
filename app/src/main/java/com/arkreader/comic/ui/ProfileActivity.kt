@@ -24,7 +24,6 @@ import com.arkreader.comic.data.ReadingTime
 import com.arkreader.comic.engine.GithubFeedback
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.button.MaterialButton
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -236,7 +235,7 @@ class ProfileActivity : AppCompatActivity() {
         fields.addView(token)
         fields.addView(remember)
         fields.addView(status)
-        val dialog = MaterialAlertDialogBuilder(this).setTitle("问题反馈")
+        val dialog = KomaDialogBuilder(this).setTitle("问题反馈")
             .setView(ScrollView(this).apply { addView(fields) })
             .setNegativeButton("关闭", null).setPositiveButton("提交 Issue", null).show()
         val confirm = dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)

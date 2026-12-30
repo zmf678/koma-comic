@@ -16,7 +16,6 @@ import com.arkreader.comic.data.ReaderConfig
 import com.arkreader.comic.data.ReaderOrientation
 import com.arkreader.comic.data.ScrollMode
 import com.arkreader.comic.databinding.ActivityReaderConfigBinding
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.slider.Slider
 
@@ -86,7 +85,7 @@ class ReaderConfigActivity : AppCompatActivity() {
 
         addChoiceRow("滚动/翻页方向", currentConfig.scrollMode.label) {
             val vals = ScrollMode.values()
-            MaterialAlertDialogBuilder(this)
+            KomaDialogBuilder(this)
                 .setTitle("滚动/翻页方向")
                 .setItems(vals.map { it.label }.toTypedArray()) { _, i ->
                     updateAndSave(currentConfig.copy(scrollMode = vals[i]))
@@ -96,7 +95,7 @@ class ReaderConfigActivity : AppCompatActivity() {
 
         addChoiceRow("双页模式", currentConfig.doublePageMode.label) {
             val vals = DoublePageMode.values()
-            MaterialAlertDialogBuilder(this)
+            KomaDialogBuilder(this)
                 .setTitle("双页模式")
                 .setItems(vals.map { it.label }.toTypedArray()) { _, i ->
                     updateAndSave(currentConfig.copy(doublePageMode = vals[i]))
@@ -134,7 +133,7 @@ class ReaderConfigActivity : AppCompatActivity() {
         }
         addChoiceRow("点击翻页区域分布", currentConfig.clickFlipMode.label) {
             val vals = ClickFlipMode.values()
-            MaterialAlertDialogBuilder(this)
+            KomaDialogBuilder(this)
                 .setTitle("点击翻页模式")
                 .setItems(vals.map { it.label }.toTypedArray()) { _, i ->
                     updateAndSave(currentConfig.copy(clickFlipMode = vals[i]))
@@ -151,7 +150,7 @@ class ReaderConfigActivity : AppCompatActivity() {
         addDivider()
         addChoiceRow("屏幕方向", currentConfig.orientation.label) {
             val vals = ReaderOrientation.values()
-            MaterialAlertDialogBuilder(this)
+            KomaDialogBuilder(this)
                 .setTitle("阅读器屏幕方向")
                 .setItems(vals.map { it.label }.toTypedArray()) { _, i ->
                     updateAndSave(currentConfig.copy(orientation = vals[i]))
@@ -160,7 +159,7 @@ class ReaderConfigActivity : AppCompatActivity() {
         }
         addChoiceRow("阅读背景色", currentConfig.bgColor.label) {
             val vals = ReaderBgColor.values()
-            MaterialAlertDialogBuilder(this)
+            KomaDialogBuilder(this)
                 .setTitle("阅读背景色")
                 .setItems(vals.map { it.label }.toTypedArray()) { _, i ->
                     updateAndSave(currentConfig.copy(bgColor = vals[i]))
@@ -249,7 +248,7 @@ class ReaderConfigActivity : AppCompatActivity() {
     private fun showSelectConfigDialog() {
         val names = configs.map { it.name }.toTypedArray()
         val idx = configs.indexOfFirst { it.id == currentConfig.id }.coerceAtLeast(0)
-        MaterialAlertDialogBuilder(this)
+        KomaDialogBuilder(this)
             .setTitle("选择配置")
             .setSingleChoiceItems(names, idx) { dialog, which ->
                 dialog.dismiss()
@@ -260,7 +259,7 @@ class ReaderConfigActivity : AppCompatActivity() {
 
     private fun showCreateConfigDialog() {
         val input = EditText(this).apply { hint = "输入新阅读配置名称（如：日漫竖屏）" }
-        MaterialAlertDialogBuilder(this)
+        KomaDialogBuilder(this)
             .setTitle("新建阅读配置")
             .setView(input)
             .setPositiveButton("创建") { _, _ ->

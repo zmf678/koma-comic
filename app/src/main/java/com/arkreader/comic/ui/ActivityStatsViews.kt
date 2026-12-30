@@ -13,7 +13,6 @@ import com.arkreader.comic.R
 import com.arkreader.comic.data.TranslationTokens
 import com.arkreader.comic.data.TranslationUsage
 import com.google.android.material.color.MaterialColors
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.time.LocalDate
 
 internal fun Context.statText(value: String, size: Float, muted: Boolean = false, bold: Boolean = false) =
@@ -98,6 +97,6 @@ internal fun showTranslationUsage(context: Context) {
             addView(context.statText("$amount · ${usage.requests} 次请求", 13f, muted = true))
         }
     }
-    MaterialAlertDialogBuilder(context).setTitle("翻译 Token 用量")
+    KomaDialogBuilder(context).setTitle("翻译 Token 用量")
         .setView(ScrollView(context).apply { addView(body) }).setPositiveButton("关闭", null).show()
 }

@@ -36,7 +36,7 @@ import com.arkreader.comic.data.SourceFeedSection
 import com.arkreader.comic.data.SourceFilterChoice
 import com.arkreader.comic.data.SourceFilterField
 import com.arkreader.comic.data.SourceSettingField
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.arkreader.comic.ui.KomaDialogBuilder
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -601,7 +601,7 @@ class VeneraRuntime(
                 addView(tv)
             }
 
-            val builder = MaterialAlertDialogBuilder(activity)
+            val builder = KomaDialogBuilder(activity)
                 .setTitle(title)
                 .setView(scroll)
                 .setOnCancelListener { answer(-1) }
@@ -666,7 +666,7 @@ class VeneraRuntime(
                 resolveAsyncJs(cbId, obj.toString())
             }
 
-            MaterialAlertDialogBuilder(activity)
+            KomaDialogBuilder(activity)
                 .setTitle(title)
                 .setView(container)
                 .setPositiveButton("确定") { _, _ ->
@@ -702,7 +702,7 @@ class VeneraRuntime(
                 resolveAsyncJs(cbId, out.toString())
             }
 
-            val builder = MaterialAlertDialogBuilder(activity)
+            val builder = KomaDialogBuilder(activity)
                 .setTitle(title)
                 .setNegativeButton("取消") { _, _ -> finish(null) }
                 .setOnCancelListener { finish(null) }

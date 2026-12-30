@@ -73,7 +73,7 @@ namespace KomaComic.Windows
             ballBtn.Click += delegate
             {
                 bool image = _services.TranslationModel.AcceptsPageImage;
-                var menu = new ContextMenu { PlacementTarget = glassOrb, Placement = PlacementMode.Left };
+                var menu = GlassMotion.Menu(glassOrb, PlacementMode.Left, () => _readerViewport);
                 AddTranslationMenuItem(menu, image ? "翻译当前页" : "输入原文", delegate
                 {
                     if (image) { _readerTranslationEpoch++; QueueVisibleTranslation(); }
@@ -121,7 +121,7 @@ namespace KomaComic.Windows
                 }
                 dialog.Close();
             });
-            AddBrowseButton(footer, "取消", dialog.Close);
+            AddBrowseButton(footer, "取消", delegate { GlassMotion.Dismiss(dialog); });
             body.Children.Add(footer);
             dialog.Content = body;
             dialog.ShowDialog();
@@ -149,7 +149,7 @@ namespace KomaComic.Windows
             var actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 10, 0, 0) };
             Button translate = UiTheme.MakeButton("翻译", true, false);
             actions.Children.Add(translate);
-            AddBrowseButton(actions, "关闭", dialog.Close);
+            AddBrowseButton(actions, "关闭", delegate { GlassMotion.Dismiss(dialog); });
             fields.Children.Add(actions);
             var cancellation = new CancellationTokenSource();
             dialog.Closed += delegate { cancellation.Cancel(); };

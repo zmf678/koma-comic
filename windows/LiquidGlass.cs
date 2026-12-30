@@ -20,45 +20,50 @@ namespace KomaComic.Windows
         ReaderCapsule,
         ReaderDrawer,
         ClearLens,
-        SubtlePill
+        SubtlePill,
+        ToolbarPair
     }
 
     internal sealed class LiquidGlassEffect : ShaderEffect
     {
         private static readonly PixelShader SharedShader;
-        private static readonly bool ShaderSupported;
+        private static readonly PixelShader PairShader;
 
-        static LiquidGlassEffect()
+        private static PixelShader LoadShader(string name)
         {
             try
             {
-                if (RenderCapability.IsPixelShaderVersionSupported(2, 0))
+                if (!RenderCapability.IsPixelShaderVersionSupported(2, 0)) return null;
+                using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(name))
                 {
-                    Assembly asm = Assembly.GetExecutingAssembly();
-                    Stream stream = asm.GetManifestResourceStream("LiquidGlass_ps2.ps");
-                    if (stream != null)
-                    {
-                        using (stream)
-                        {
-                            PixelShader ps = new PixelShader();
-                            ps.SetStreamSource(stream);
-                            ps.Freeze();
-                            SharedShader = ps;
-                            ShaderSupported = true;
-                        }
-                    }
+                    if (stream == null) return null;
+                    var shader = new PixelShader();
+                    shader.SetStreamSource(stream);
+                    shader.Freeze();
+                    return shader;
                 }
             }
-            catch
-            {
-                ShaderSupported = false;
-            }
+            catch (Exception) { return null; }
         }
 
-        public static bool IsSupported { get { return ShaderSupported && SharedShader != null; } }
+        static LiquidGlassEffect()
+        {
+            SharedShader = LoadShader("LiquidGlass_ps2.ps");
+            PairShader = LoadShader("LiquidGlass_pair.ps");
+        }
+
+        public static bool IsSupported { get { return SharedShader != null; } }
+        public static readonly DependencyProperty JunctionProperty =
+            DependencyProperty.Register("Junction", typeof(Point4D), typeof(LiquidGlassEffect),
+                new UIPropertyMetadata(new Point4D(0, 0, 1, .5), PixelShaderConstantCallback(7)));
+        public Point4D Junction
+        {
+            get { return (Point4D)GetValue(JunctionProperty); }
+            set { SetValue(JunctionProperty, value); }
+        }
 
         public static readonly DependencyProperty InputProperty =
-            RegisterPixelShaderSamplerProperty("Input", typeof(LiquidGlassEffect), 0);
+            RegisterPixelShaderSamplerProperty("Input", typeof(LiquidGlassEffect), 0, SamplingMode.Bilinear);
 
         public static readonly DependencyProperty ElementMetricsProperty =
             DependencyProperty.Register("ElementMetrics", typeof(Point4D), typeof(LiquidGlassEffect),
@@ -76,20 +81,43 @@ namespace KomaComic.Windows
             DependencyProperty.Register("TintColorVec", typeof(Point4D), typeof(LiquidGlassEffect),
                 new UIPropertyMetadata(new Point4D(0.10, 0.16, 0.28, 0.45), PixelShaderConstantCallback(3)));
 
+        public static readonly DependencyProperty SpreadProperty =
+            DependencyProperty.Register("Spread", typeof(Point4D), typeof(LiquidGlassEffect),
+                new UIPropertyMetadata(new Point4D(0, 0, 0, 0), PixelShaderConstantCallback(4)));
+
+        public Point4D Spread
+        {
+            get { return (Point4D)GetValue(SpreadProperty); }
+            set { SetValue(SpreadProperty, value); }
+        }
+
+        public static readonly DependencyProperty ToneProperty =
+            DependencyProperty.Register("Tone", typeof(Point4D), typeof(LiquidGlassEffect),
+                new UIPropertyMetadata(new Point4D(0, 0, 0, .77), PixelShaderConstantCallback(5)));
+
+        public Point4D Tone
+        {
+            get { return (Point4D)GetValue(ToneProperty); }
+            set { SetValue(ToneProperty, value); }
+        }
+
         public static readonly DependencyProperty PrecompProperty =
             DependencyProperty.Register("Precomp", typeof(Point4D), typeof(LiquidGlassEffect),
                 new UIPropertyMetadata(new Point4D(0.01, 0.01, 26.0, 26.0), PixelShaderConstantCallback(6)));
 
-        public LiquidGlassEffect()
+        public LiquidGlassEffect(bool paired = false)
         {
             if (SharedShader != null)
             {
-                PixelShader = SharedShader;
+                PixelShader = paired && PairShader != null ? PairShader : SharedShader;
+                if (paired && PairShader != null) UpdateShaderValue(JunctionProperty);
                 UpdateShaderValue(InputProperty);
                 UpdateShaderValue(ElementMetricsProperty);
                 UpdateShaderValue(OpticalParamsProperty);
                 UpdateShaderValue(LightParamsProperty);
                 UpdateShaderValue(TintColorVecProperty);
+                UpdateShaderValue(SpreadProperty);
+                UpdateShaderValue(ToneProperty);
                 UpdateShaderValue(PrecompProperty);
             }
         }
@@ -181,9 +209,9 @@ namespace KomaComic.Windows
     }
 
     /// <summary>
-    /// Reusable WPF Liquid Glass surface implementing the WWDC25 optical model:
+    /// Koma WPF surface inspired by the public Liquid Glass demos:
     /// live VisualBrush backdrop sampling + optional Gaussian frost + GPU HLSL SDF
-    /// edge-only refraction, subtle bevel dispersion, Fresnel dual-rim specular,
+    /// a diffused core, a refractive shoulder, directional glints,
     /// inner depth shadow, floating elevation shadow, and pointer-reactive glint.
     /// </summary>
     internal sealed class LiquidGlassSurface : Grid
@@ -192,9 +220,68 @@ namespace KomaComic.Windows
         private readonly bool _forceDark;
         private readonly double _cornerRadius;
         private readonly bool _interactiveElastic;
+        private double _join;
+        private double _toolWidth;
+        private double _gap;
+        private double _offset, _travel;
+        private static readonly DependencyProperty JoinProperty = DependencyProperty.Register(
+            "Join", typeof(double), typeof(LiquidGlassSurface),
+            new PropertyMetadata(0.0, (d, e) => ((LiquidGlassSurface)d).RenderPair((double)e.NewValue)));
+
+        internal void ArrangePair(double tools, double gap, double offset)
+        {
+            _toolWidth = tools;
+            _gap = gap;
+            // Wheel deltas are often a full notch. Interpolate large steps without a frame subscription.
+            double change = offset - _offset;
+            _offset = offset;
+            _travel = offset <= 0 ? 0 : Math.Max(0, Math.Min(96, _travel + change));
+            double x = Math.Max(0, Math.Min(1, (_travel - 6) / 90));
+            double next = x * x * (3 - 2 * x);
+            bool animate = _glassActive && UiTheme.GlassCanMove && IsVisible;
+            if (!animate) next = 0;
+            if (Math.Abs((double)GetAnimationBaseValue(JoinProperty) - next) > .0001) {
+                double previous = _join;
+                BeginAnimation(JoinProperty, null);
+                SetValue(JoinProperty, next);
+                if (animate && Math.Abs(next - previous) > .12) {
+                    BeginAnimation(JoinProperty, new DoubleAnimation(previous, next, TimeSpan.FromMilliseconds(118)) {
+                        EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut },
+                        FillBehavior = FillBehavior.Stop
+                    });
+                }
+            }
+            UpdatePair();
+        }
+
+        private void UpdatePair()
+        {
+            if (!_glassActive || _preset != LiquidGlassPreset.ToolbarPair || _toolWidth <= 0 ||
+                ActualWidth <= _toolWidth + _gap || ActualHeight < 2) return;
+            RenderPair((double)GetValue(JoinProperty));
+        }
+
+        private void RenderPair(double progress)
+        {
+            _join = progress;
+            if (!_glassActive || _shaderEffect == null || ActualWidth <= _toolWidth + _gap ||
+                ActualHeight < 2 || _toolWidth <= 0) return;
+            double w = ActualWidth, h = ActualHeight;
+            double radius = h * .5 - 2 * _join;
+            double k = Math.Max(.001, radius * .82 * _join);
+            _shaderEffect.Junction = new Point4D(w * .5 - _toolWidth - _gap * .5,
+                (radius + _gap * .5) * (1 - _join), k, .5 / k);
+            _shaderEffect.ElementMetrics = new Point4D(w, h, radius,
+                1 / Math.Max(2, GetBevelWidth(_preset, w, h, radius)));
+            _shaderEffect.Precomp = new Point4D(1 / w, 1 / h, w * .5 - radius, h * .5 - radius);
+            ApplyShaderTuning(_darkActive);
+        }
         private Visual _backdropSource;
 
         private readonly Grid _shadowWrapper;
+        private readonly RadialGradientBrush _contact = new RadialGradientBrush(Colors.White, Color.FromArgb(0, 255, 255, 255)) {
+            MappingMode = BrushMappingMode.Absolute, Opacity = 0
+        };
         private readonly Grid _glassClipHost;
         private readonly Grid _blurClip;
         private readonly Rectangle _backdropRect;
@@ -213,15 +300,47 @@ namespace KomaComic.Windows
         private double _lightV = 0.12;
         private bool _hovering;
         internal Func<FrameworkElement, double> PageLight;
+        internal Action<bool> SetGroupInk;
+        internal bool IsDarkPlate { get { return _darkActive; } }
+
+        private bool _hasBarSample;
+        private System.Windows.Threading.DispatcherTimer _confirmInk;
+
+        private void ResetInkDelay()
+        {
+            if (_confirmInk != null) _confirmInk.Stop();
+            _hasBarSample = false;
+        }
 
         internal void RefreshInk()
         {
             if (!_glassActive || PageLight == null || !IsVisible || ActualWidth < 2) return;
             double light = PageLight(this);
-            if (light < 0) return;
-            bool dark = light > .73 ? false : light < .43 ? true : _darkActive;
+            if (light < 0) {
+                if (_confirmInk != null) _confirmInk.Stop();
+                return;
+            }
+            bool group = SetGroupInk != null;
+            bool dark = light > (group ? .76 : .73) ? false : light < (group ? .34 : .43) ? true : _darkActive;
+            if (group) {
+                if (dark == _darkActive) {
+                    _hasBarSample = true;
+                    if (_confirmInk != null) _confirmInk.Stop();
+                    return;
+                }
+                if (_hasBarSample) {
+                    if (_confirmInk == null) {
+                        _confirmInk = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(160) };
+                        _confirmInk.Tick += delegate { ResetInkDelay(); RefreshInk(); };
+                    }
+                    if (!_confirmInk.IsEnabled) _confirmInk.Start();
+                    return;
+                }
+                _hasBarSample = true;
+            }
             if (dark == _darkActive) return;
             _darkActive = dark;
+            _shadowWrapper.Effect = CreateFloatingShadow(dark, _preset);
             SetInk(dark);
             ApplyShaderTuning(dark);
         }
@@ -229,6 +348,7 @@ namespace KomaComic.Windows
         private void SetInk(bool dark)
         {
             if (PageLight == null) return;
+            if (SetGroupInk != null) { SetGroupInk(dark); return; }
             Brush ink = dark ? Brushes.White : new SolidColorBrush(Color.FromRgb(21, 27, 38));
             Button button = Child as Button;
             TextBlock text = Child as TextBlock;
@@ -265,12 +385,6 @@ namespace KomaComic.Windows
             ClipToBounds = false;
 
             _elasticScale = new ScaleTransform(1.0, 1.0);
-            if (_interactiveElastic)
-            {
-                RenderTransformOrigin = new Point(0.5, 0.5);
-                RenderTransform = _elasticScale;
-            }
-
             // 1. Fallback flat/classic themed plate (when GlassMaterial == false or no shader support)
             _fallbackBorder = new Border
             {
@@ -312,7 +426,7 @@ namespace KomaComic.Windows
                 _backdropRect.Effect = _preBlur;
             }
 
-            _shaderEffect = LiquidGlassEffect.IsSupported ? new LiquidGlassEffect() : null;
+            _shaderEffect = LiquidGlassEffect.IsSupported ? new LiquidGlassEffect(preset == LiquidGlassPreset.ToolbarPair) : null;
 
             // Inner clip confines the padded blurred rectangle to exact (0, 0, w, h) BEFORE ShaderEffect computes UV
             _blurClip = new Grid
@@ -340,7 +454,15 @@ namespace KomaComic.Windows
                 ClipToBounds = false,
                 IsHitTestVisible = false
             };
+            var pose = new TransformGroup();
+            pose.Children.Add(_elasticScale);
+            pose.Children.Add(_pull);
+            _shadowWrapper.RenderTransform = pose;
             _shadowWrapper.Children.Add(_glassClipHost);
+            // Keep local contact light out of the ps_2_0 pass and below sharp controls.
+            _shadowWrapper.Children.Add(new Border {
+                Background = _contact, CornerRadius = new CornerRadius(cornerRadius), IsHitTestVisible = false
+            });
 
             // 4. Crisp unblurred foreground content layer
             _contentHost = new Border
@@ -360,7 +482,9 @@ namespace KomaComic.Windows
                 SyncBackdropBounds(false);
                 RefreshInk();
             };
-            IsVisibleChanged += delegate { if (IsVisible) SyncBackdropBounds(true); };
+            IsVisibleChanged += delegate {
+                if (IsVisible) { SyncBackdropBounds(true); RefreshInk(); }
+            };
 
             MouseEnter += OnGlassMouseEnter;
             MouseMove += OnGlassMouseMove;
@@ -385,12 +509,20 @@ namespace KomaComic.Windows
 
         public void ApplyMaterialState(bool dark, bool glassEnabled)
         {
+            ResetInkDelay();
             bool effectiveDark = _forceDark || dark;
             _darkActive = effectiveDark;
             SetInk(effectiveDark);
-            bool useShader = glassEnabled && !SystemParameters.HighContrast && LiquidGlassEffect.IsSupported && _backdropSource != null;
+            bool useShader = glassEnabled && UiTheme.GlassAppearance != 2 && !SystemParameters.HighContrast && LiquidGlassEffect.IsSupported && _backdropSource != null;
             _glassActive = useShader;
-            if (!_glassActive) { ResetInteraction(); StopTracking(); }
+            if (!_glassActive || !UiTheme.GlassCanMove) {
+                ResetInteraction();
+                StopTracking();
+                if (_preset == LiquidGlassPreset.ToolbarPair) {
+                    BeginAnimation(JoinProperty, null);
+                    SetValue(JoinProperty, 0.0);
+                }
+            }
             _backdropBrush.Visual = useShader ? _backdropSource : null;
 
             if (useShader)
@@ -406,7 +538,7 @@ namespace KomaComic.Windows
                 _shadowWrapper.Visibility = Visibility.Collapsed;
                 _shadowWrapper.Effect = null;
                 _fallbackBorder.Visibility = Visibility.Visible;
-                ApplyFallbackStyling(effectiveDark, glassEnabled);
+                ApplyFallbackStyling(effectiveDark);
             }
         }
 
@@ -453,6 +585,7 @@ namespace KomaComic.Windows
                     ApplyShaderTuning(_darkActive);
                     _shaderEffect.Precomp = new Point4D(1.0 / w, 1.0 / h, w * 0.5 - clampedR, h * 0.5 - clampedR);
                     _glassClipHost.Clip = new RectangleGeometry(new Rect(0, 0, w, h), clampedR, clampedR);
+                    UpdatePair();
                 }
             }
             catch
@@ -468,21 +601,36 @@ namespace KomaComic.Windows
         {
             if (_shaderEffect == null) return;
             bool deep = _preset == LiquidGlassPreset.ReaderDrawer;
-            double bevel = 1.0 / Math.Max(0.001, _shaderEffect.ElementMetrics.W);
-            double inset = Math.Min(bevel * .88, _preset == LiquidGlassPreset.ClearLens ? 6.2 : deep ? 5 : 8);
-            _shaderEffect.OpticalParams = new Point4D(inset * _reveal * (_pressed && SystemParameters.ClientAreaAnimation ? 1.14 : 1), dark ? 1 : 0,
-                _pressed ? .11 : _hovering ? .045 : 0, _pressed ? 1.18 : 1.0);
+            bool small = _preset == LiquidGlassPreset.ClearLens || _preset == LiquidGlassPreset.SubtlePill;
+            bool airy = UiTheme.GlassAppearance == 1;
+            Point4D size = _shaderEffect.ElementMetrics;
+            double bevel = 1.0 / Math.Max(.001, size.W);
+            double inset = bevel * (deep ? .54 : small ? .93 : .84) * (1 + .09 * _join);
+            double spread = Math.Min(Math.Min(size.X, size.Y) * .13, deep ? 9 : small ? 3.5 : 6);
+            double cover = (deep ? .90 : _preset == LiquidGlassPreset.ReaderCapsule ? .79 : .77)
+                           - (airy ? deep ? .045 : .065 : 0);
+            double slope = dark ? .36 : -.36;
+            _shaderEffect.Tone = new Point4D(.213 * slope, .715 * slope, .072 * slope, dark ? cover - .36 : cover);
+            _shaderEffect.Spread = new Point4D(spread * .83 / size.X, spread * .83 / size.Y,
+                airy ? .54 : .78, deep ? .34 : .64);
+            _shaderEffect.OpticalParams = new Point4D(inset * _reveal * (1 + .20 * _pressure), 0, 0, .82 + .18 * _pressure);
             _shaderEffect.TintColorVec = dark
-                ? new Point4D(.051, .067, .102, deep ? .91 : .725)
-                : new Point4D(.98, .984, .996, deep ? .92 : .76);
+                ? new Point4D(.055, .062, .078, 1)
+                : new Point4D(.995, .996, 1, 1);
             UpdateLight();
         }
 
         private void UpdateLight()
         {
             if (_shaderEffect == null) return;
-            Point dir = ComputeLightDirection(_lightU, _lightV);
-            _shaderEffect.LightParams = new Point4D(dir.X, dir.Y, _lightU, _lightV);
+            double rest = .18 + .20 * _join;
+            double energy = Math.Max(0, Math.Min(1, _pressure));
+            double blend = _hovering ? .35 + energy * .31 : energy * .66;
+            Point dir = ComputeLightDirection(rest + (_lightU - rest) * blend, .12 + (_lightV - .12) * blend);
+            _shaderEffect.LightParams = new Point4D(dir.X, dir.Y, 0, 0);
+            _contact.Center = _contact.GradientOrigin = new Point(_lightU * ActualWidth, _lightV * ActualHeight);
+            _contact.RadiusX = _contact.RadiusY = 44 + 34 * energy;
+            _contact.Opacity = _staticPress ? .09 : Math.Max(_hovering ? .04 : 0, energy * (_darkActive ? .085 : .15));
         }
 
         // TranslateTransform animations do not necessarily generate LayoutUpdated.
@@ -490,7 +638,7 @@ namespace KomaComic.Windows
         private bool _tracking;
         internal void TrackTransition(int duration)
         {
-            if (!_glassActive || !SystemParameters.ClientAreaAnimation) return;
+            if (!_glassActive || !UiTheme.GlassCanMove) return;
             _trackUntil = DateTime.UtcNow.AddMilliseconds(duration + 40);
             if (_tracking) return;
             _tracking = true;
@@ -505,7 +653,10 @@ namespace KomaComic.Windows
                 _reveal = Opacity;
                 ApplyShaderTuning(_darkActive);
             }
-            if (!IsVisible || DateTime.UtcNow >= _trackUntil) StopTracking();
+            if (!IsVisible || DateTime.UtcNow >= _trackUntil) {
+                StopTracking();
+                RefreshInk();
+            }
         }
 
         private void StopTracking()
@@ -524,12 +675,14 @@ namespace KomaComic.Windows
             return new Point(dx / len, dy / len);
         }
 
-        private void ApplyFallbackStyling(bool dark, bool glassEnabled)
+        private void ApplyFallbackStyling(bool dark)
         {
-            if (SystemParameters.HighContrast && !_forceDark)
+            if (SystemParameters.HighContrast)
             {
-                _fallbackBorder.Background = SystemColors.WindowBrush;
-                _fallbackBorder.BorderBrush = SystemColors.WindowTextBrush;
+                // The child controls keep their palette. Pair their ink with the same
+                // polarity even when Windows and the in-app appearance differ.
+                _fallbackBorder.Background = dark ? Brushes.Black : Brushes.White;
+                _fallbackBorder.BorderBrush = dark ? Brushes.White : Brushes.Black;
             }
             else
             {
@@ -545,16 +698,19 @@ namespace KomaComic.Windows
         {
             switch (preset)
             {
-                case LiquidGlassPreset.ClearLens: return 4.5;
+                case LiquidGlassPreset.ClearLens: return 2.5;
+                case LiquidGlassPreset.SubtlePill: return 4;
                 case LiquidGlassPreset.ReaderDrawer: return 18;
-                case LiquidGlassPreset.ReaderCapsule: return 12;
-                default: return 9;
+                case LiquidGlassPreset.ReaderCapsule: return 8;
+                case LiquidGlassPreset.ToolbarPair: return 7.5;
+                default: return 5.5;
             }
         }
 
         private static double GetBevelWidth(LiquidGlassPreset preset, double w, double h, double radius)
         {
-            return Math.Min(Math.Min(w, h) * .28, Math.Min(radius * .64, 13));
+            double limit = preset == LiquidGlassPreset.ReaderDrawer ? 17 : 11;
+            return Math.Min(Math.Min(w, h) * .22, Math.Min(radius * .54, limit));
         }
 
         private static DropShadowEffect CreateFloatingShadow(bool dark, LiquidGlassPreset preset)
@@ -563,47 +719,77 @@ namespace KomaComic.Windows
             return new DropShadowEffect
             {
                 Color = dark ? Color.FromRgb(2, 6, 14) : Color.FromRgb(23, 29, 39),
-                BlurRadius = elevated ? 19 : 12,
-                ShadowDepth = elevated ? 4 : 2,
+                BlurRadius = elevated ? 22 : 15,
+                ShadowDepth = elevated ? 5 : 3,
                 Direction = 270,
-                Opacity = dark ? (elevated ? .38 : .27) : (elevated ? .20 : .14)
+                Opacity = dark ? (elevated ? .31 : .23) : (elevated ? .16 : .105)
             };
+        }
+
+        // Only the backing field moves. Hit bounds, type and the caret stay still.
+        private static readonly DependencyProperty PressureProperty = DependencyProperty.Register(
+            "Pressure", typeof(double), typeof(LiquidGlassSurface),
+            new PropertyMetadata(0.0, (d, e) => ((LiquidGlassSurface)d).RenderPressure((double)e.NewValue)));
+        private readonly TranslateTransform _pull = new TranslateTransform();
+        private double _pressure;
+        private double _dragX, _dragY;
+        private Point _origin;
+        private bool _staticPress;
+
+        private void RenderPressure(double value)
+        {
+            _pressure = Math.Max(-.15, Math.Min(1.12, value));
+            double w = Math.Max(1, ActualWidth), h = Math.Max(1, ActualHeight);
+            double response = _preset == LiquidGlassPreset.ReaderDrawer ? 0 : _pressure;
+            double ex = Math.Min(3.8, w * .062) * response;
+            double ey = Math.Min(3.8, h * .062) * response;
+            _elasticScale.CenterX = w * (1 - _lightU);
+            _elasticScale.CenterY = h * (1 - _lightV);
+            _elasticScale.ScaleX = 1 + 2 * ex * (1 + .48 * Math.Abs(_dragX)) / w;
+            _elasticScale.ScaleY = 1 + 2 * ey * (1 + .48 * Math.Abs(_dragY)) / h;
+            _pull.X = ex * _dragX * .74;
+            _pull.Y = ey * _dragY * .74;
+            if (_glassActive) ApplyShaderTuning(_darkActive);
         }
 
         private void OnGlassMouseEnter(object sender, MouseEventArgs e)
         {
-            if (!_glassActive || !SystemParameters.ClientAreaAnimation) return;
+            if (!_glassActive || !UiTheme.GlassCanMove) return;
             _hovering = true;
-            ApplyShaderTuning(_darkActive);
-            if (_interactiveElastic) AnimateElasticScale(1.016, 145);
+            OnGlassMouseMove(sender, e);
+            if (_interactiveElastic && !_pressed) AnimatePressure(.13, 130);
         }
 
         private void OnGlassMouseMove(object sender, MouseEventArgs e)
         {
             if (!_glassActive || (!_hovering && !_pressed) || ActualWidth < 2 || ActualHeight < 2) return;
-            if (!SystemParameters.ClientAreaAnimation) return;
+            if (!UiTheme.GlassCanMove) return;
             Point pt = e.GetPosition(this);
-            _lightU = Math.Max(0.0, Math.Min(1.0, pt.X / ActualWidth));
-            _lightV = Math.Max(0.0, Math.Min(1.0, pt.Y / ActualHeight));
-            UpdateLight();
+            _lightU = Math.Max(0, Math.Min(1, pt.X / ActualWidth));
+            _lightV = Math.Max(0, Math.Min(1, pt.Y / ActualHeight));
+            if (_pressed) {
+                _dragX = Math.Max(-1, Math.Min(1, (pt.X - _origin.X) / 36));
+                _dragY = Math.Max(-1, Math.Min(1, (pt.Y - _origin.Y) / 36));
+                RenderPressure(_pressure);
+            } else UpdateLight();
         }
 
         private void OnGlassMouseLeave(object sender, MouseEventArgs e)
         {
             _hovering = false;
-            _lightU = .18;
-            _lightV = .12;
-            if (_glassActive) {
-                SetContact(false);
-                ApplyShaderTuning(_darkActive);
-                if (_interactiveElastic && SystemParameters.ClientAreaAnimation) AnimateElasticScale(1.0, 200);
-            }
+            if (!_glassActive) return;
+            if (_pressed) SetContact(false);
+            else if (UiTheme.GlassCanMove && Math.Abs(_pressure) > .001) AnimatePressure(0, 280);
+            else ResetInteraction();
         }
 
         private void OnGlassPressDown(object sender, MouseButtonEventArgs e)
         {
-            OnGlassMouseMove(sender, e);
+            if (!_glassActive) return;
+            _origin = e.GetPosition(this);
+            _dragX = _dragY = 0;
             SetContact(true);
+            OnGlassMouseMove(sender, e);
         }
 
         private void OnGlassPressUp(object sender, MouseButtonEventArgs e)
@@ -614,39 +800,41 @@ namespace KomaComic.Windows
         private void SetContact(bool pressed)
         {
             if (!_glassActive || _pressed == pressed) return;
-            // Reduced motion keeps the press state, without scaling or following the pointer.
-            if (!SystemParameters.ClientAreaAnimation)
-            {
-                _pressed = pressed;
+            _pressed = pressed;
+            if (!UiTheme.GlassCanMove) {
+                _staticPress = pressed;
                 _lightU = pressed ? .5 : .18;
                 _lightV = pressed ? .5 : .12;
-                ApplyShaderTuning(_darkActive);
+                UpdateLight();
                 return;
             }
-            _pressed = pressed;
-            ApplyShaderTuning(_darkActive);
-            if (_interactiveElastic) AnimateElasticScale(pressed ? .962 : _hovering ? 1.016 : 1.0, pressed ? 88 : 245);
+            AnimatePressure(pressed ? 1 : _hovering && _interactiveElastic ? .13 : 0, pressed ? 105 : 325);
+        }
+
+        private void AnimatePressure(double to, int duration)
+        {
+            double from = _pressed ? Math.Max(.22, _pressure) : _pressure;
+            BeginAnimation(PressureProperty, null);
+            SetValue(PressureProperty, to);
+            IEasingFunction ease = duration >= 240
+                ? (IEasingFunction)new BackEase { Amplitude = .87, EasingMode = EasingMode.EaseOut }
+                : new CubicEase { EasingMode = EasingMode.EaseOut };
+            BeginAnimation(PressureProperty, new DoubleAnimation(from, to, TimeSpan.FromMilliseconds(duration)) {
+                FillBehavior = FillBehavior.Stop, EasingFunction = ease
+            });
         }
 
         private void ResetInteraction()
         {
-            _hovering = _pressed = false;
+            ResetInkDelay();
+            _hovering = _pressed = _staticPress = false;
+            _dragX = _dragY = 0;
             _lightU = .18;
             _lightV = .12;
-            _elasticScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
-            _elasticScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
-            if (_glassActive) ApplyShaderTuning(_darkActive);
-        }
-
-        private void AnimateElasticScale(double target, int ms)
-        {
-            Duration d = new Duration(TimeSpan.FromMilliseconds(ms));
-            TrackTransition(ms);
-            IEasingFunction ease = ms > 200
-                ? (IEasingFunction)new BackEase { Amplitude = .32, EasingMode = EasingMode.EaseOut }
-                : new CubicEase { EasingMode = EasingMode.EaseOut };
-            _elasticScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(target, d) { EasingFunction = ease });
-            _elasticScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(target, d) { EasingFunction = ease });
+            BeginAnimation(PressureProperty, null);
+            SetValue(PressureProperty, 0.0);
+            RenderPressure(0);
+            _contact.Opacity = 0;
         }
     }
 }

@@ -11,7 +11,6 @@ import androidx.appcompat.app.AppCompatActivity
 import com.arkreader.comic.ArkReaderApp
 import com.arkreader.comic.data.GridSize
 import com.arkreader.comic.databinding.ActivitySettingsBinding
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 
 class SettingsActivity : AppCompatActivity() {
@@ -37,7 +36,7 @@ class SettingsActivity : AppCompatActivity() {
         addSectionTitle("外观与主题")
         val modeLabels = arrayOf("跟随系统", "浅色模式", "深色模式")
         addActionRow("明暗主题", modeLabels.getOrElse(prefs.themeMode) { "跟随系统" }) {
-            MaterialAlertDialogBuilder(this)
+            KomaDialogBuilder(this)
                 .setTitle("选择明暗主题")
                 .setSingleChoiceItems(modeLabels, prefs.themeMode) { dialog, which ->
                     prefs.themeMode = which
@@ -50,7 +49,7 @@ class SettingsActivity : AppCompatActivity() {
 
         val themeIdx = prefs.themeColorIndex.coerceIn(0, ThemeHelper.THEME_NAMES.lastIndex)
         addActionRow("主题色方案", ThemeHelper.THEME_NAMES[themeIdx]) {
-            MaterialAlertDialogBuilder(this)
+            KomaDialogBuilder(this)
                 .setTitle("选择主题色")
                 .setSingleChoiceItems(ThemeHelper.THEME_NAMES, themeIdx) { dialog, which ->
                     prefs.themeColorIndex = which
@@ -64,7 +63,7 @@ class SettingsActivity : AppCompatActivity() {
         addSectionTitle("列表与交互")
         addActionRow("列表视图大小", prefs.gridSize.label) {
             val grids = GridSize.values()
-            MaterialAlertDialogBuilder(this)
+            KomaDialogBuilder(this)
                 .setTitle("列表视图大小")
                 .setSingleChoiceItems(grids.map { it.label }.toTypedArray(), grids.indexOf(prefs.gridSize)) { d, w ->
                     prefs.gridSize = grids[w]
@@ -103,10 +102,10 @@ class SettingsActivity : AppCompatActivity() {
             renderSettings()
         }
         val versionName = runCatching {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.6.1"
-        }.getOrDefault("1.6.1")
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.6.2"
+        }.getOrDefault("1.6.2")
         addActionRow("关于页光 Koma", "开源本地 & WebDAV 漫画阅读器 (v$versionName)") {
-            MaterialAlertDialogBuilder(this)
+            KomaDialogBuilder(this)
                 .setTitle("关于页光 Koma")
                 .setMessage("纯本地、无广告、无时限的平板与手机漫画阅读器 (v$versionName)。\n支持文件夹 / ZIP / CBZ / PDF / EPUB 与 WebDAV。")
                 .setPositiveButton("确定", null)

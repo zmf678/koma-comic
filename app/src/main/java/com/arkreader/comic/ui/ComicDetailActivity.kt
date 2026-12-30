@@ -26,7 +26,6 @@ import com.arkreader.comic.databinding.ActivityComicDetailBinding
 import com.arkreader.comic.databinding.ItemChapterBinding
 import com.arkreader.comic.engine.VeneraScriptParser
 import com.google.android.material.chip.Chip
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -56,6 +55,19 @@ class ComicDetailActivity : AppCompatActivity() {
         openReader(chapter, chapter.lastReadPage)
     }
 
+    private val glassTouch = GlassTouch()
+
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        if (::binding.isInitialized && binding.detailScene.enabledGlass)
+            glassTouch.dispatch(ev, binding.toolbar, binding.detailActions)
+        return super.dispatchTouchEvent(ev)
+    }
+
+    override fun onPause() {
+        glassTouch.clear()
+        super.onPause()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         ThemeHelper.applyTheme(this)
         super.onCreate(savedInstanceState)
@@ -69,7 +81,20 @@ class ComicDetailActivity : AppCompatActivity() {
         remotePreviewCover = intent.getStringExtra(EXTRA_REMOTE_COVER).orEmpty()
         remotePreviewSub = intent.getStringExtra(EXTRA_REMOTE_SUB).orEmpty()
 
+        // Wide windows keep the controls visible beside the chapter list.
+        val config = resources.configuration
+        if (config.screenWidthDp >= 640 && config.screenWidthDp > config.screenHeightDp) {
+            binding.detailColumns.orientation = android.widget.LinearLayout.HORIZONTAL
+            binding.detailSummary.layoutParams = android.widget.LinearLayout.LayoutParams(0, -1, .54f).apply {
+                setMargins(px(12), 0, 0, px(12))
+            }
+            binding.detailChapterCard.layoutParams = android.widget.LinearLayout.LayoutParams(0, -1, .46f).apply {
+                setMargins(px(12), 0, px(12), px(12))
+            }
+        }
         binding.ivCover.showCoverLoading(true)
+        binding.toolbar.setNavigationIconTint(getColor(R.color.text_primary))
+        binding.toolbar.navigationContentDescription = "返回书架"
         binding.toolbar.setNavigationOnClickListener { finish() }
         binding.rvChapters.layoutManager = LinearLayoutManager(this)
         binding.rvChapters.adapter = chapterAdapter
@@ -79,6 +104,33 @@ class ComicDetailActivity : AppCompatActivity() {
         applyLibraryMaterial(binding.root, binding.detailBackdrop, binding.detailContentRoot)
         binding.detailHeroCard.applyGlassPanelSurface(18f)
         binding.detailChapterCard.applyGlassPanelSurface(18f)
+        if (GlassMotion.enabled) {
+            binding.detailActions.applyLiquidGlass(binding.detailScene,
+                LiquidGlassPreset.FROSTED_BAR, 28f, elevationDp = 5f)
+            binding.toolbar.apply {
+                layoutParams = (layoutParams as android.widget.LinearLayout.LayoutParams).apply {
+                    setMargins(px(12), px(8), px(12), px(12))
+                }
+                setTitleTextColor(getColor(R.color.text_primary))
+                applyLiquidGlass(binding.detailScene, LiquidGlassPreset.FROSTED_BAR, 28f, elevationDp = 4f)
+            }
+            // Follow the same light field as home without consuming chapter or toolbar input.
+            binding.toolbar.navigationIcon = binding.toolbar.navigationIcon?.mutate()?.apply {
+                setTint(getColor(R.color.text_primary))
+            }
+            val primaryInk = getColor(R.color.text_primary)
+            binding.btnReaderConfig.setTextColor(primaryInk)
+            binding.btnBookshelf.setTextColor(primaryInk)
+            listOf(binding.btnRead, binding.btnFavorite, binding.btnBookshelf,
+                binding.btnReaderConfig, binding.btnOfficialWork, binding.btnReverseOrder).forEach { GlassMotion.press(it) }
+            if (savedInstanceState == null) {
+                GlassMotion.reveal(binding.detailSummary, scale = .965f, rise = 15)
+                GlassMotion.reveal(binding.detailChapterCard, delay = 48, rise = 18)
+                GlassMotion.reveal(binding.coverCard, delay = 24, scale = .89f, rise = 4)
+            }
+        } else {
+            binding.detailActions.applyGlassPanelSurface(18f)
+        }
 
         binding.btnRead.setOnClickListener {
             val c = comic ?: return@setOnClickListener
@@ -105,6 +157,7 @@ class ComicDetailActivity : AppCompatActivity() {
             app.db.setFavorite(c.id, next)
             comic = c.copy(isFavorite = next)
             styleFavoriteButton(next)
+            GlassMotion.pulse(binding.btnFavorite)
             Toast.makeText(this, if (next) "已加入收藏" else "已取消收藏", Toast.LENGTH_SHORT).show()
         }
 
@@ -114,6 +167,15 @@ class ComicDetailActivity : AppCompatActivity() {
         binding.btnReverseOrder.setOnClickListener {
             reversedOrder = !reversedOrder
             renderChapters()
+            binding.btnReverseOrder.contentDescription = if (reversedOrder) "切为正序" else "切为倒序"
+            if (GlassMotion.enabled) {
+                val angle = if (reversedOrder) 180f else 0f
+                binding.btnReverseOrder.animate().cancel()
+                if (GlassMotion.moving) binding.btnReverseOrder.animate().rotation(angle)
+                    .setDuration(255).setInterpolator(GlassMotion.spring).start()
+                else binding.btnReverseOrder.rotation = angle
+                GlassMotion.reveal(binding.rvChapters, scale = .994f, rise = if (reversedOrder) 8 else -8)
+            }
         }
     }
 
@@ -132,6 +194,8 @@ class ComicDetailActivity : AppCompatActivity() {
         binding.detailCoverAtmosphere.alpha = if (dark) 0.34f else 0.28f
         if (Build.VERSION.SDK_INT >= 31) {
             binding.detailCoverAtmosphere.setImageBitmap(bitmap)
+            binding.toolbar.refreshLiquidGlassBackdrop()
+            binding.detailActions.refreshLiquidGlassBackdrop()
             binding.detailCoverAtmosphere.setRenderEffect(
                 RenderEffect.createBlurEffect(48f, 48f, Shader.TileMode.CLAMP)
             )
@@ -143,7 +207,11 @@ class ComicDetailActivity : AppCompatActivity() {
                     s
                 }.getOrNull() ?: return@launch
                 withContext(Dispatchers.Main) {
-                    if (!isDestroyed) binding.detailCoverAtmosphere.setImageBitmap(small)
+                    if (!isDestroyed) {
+                        binding.detailCoverAtmosphere.setImageBitmap(small)
+                        binding.toolbar.refreshLiquidGlassBackdrop()
+                        binding.detailActions.refreshLiquidGlassBackdrop()
+                    }
                 }
             }
         }
@@ -205,7 +273,7 @@ class ComicDetailActivity : AppCompatActivity() {
                 setEnsureMinTouchTargetSize(false)
                 applyGlassChip()
                 setOnClickListener {
-                    MaterialAlertDialogBuilder(this@ComicDetailActivity)
+                    KomaDialogBuilder(this@ComicDetailActivity)
                         .setTitle("作品标签 (${tags.size})")
                         .setMessage(tags.joinToString(" · "))
                         .setPositiveButton("关闭", null)
@@ -217,7 +285,7 @@ class ComicDetailActivity : AppCompatActivity() {
     }
 
     private fun bindLocalComicUi(loaded: Comic) {
-        binding.toolbar.title = loaded.title
+        binding.toolbar.title = if (GlassMotion.enabled) "作品详情" else loaded.title
         binding.tvTitle.text = if (loaded.unavailable) "暂不可用 · ${loaded.title}" else loaded.title
         val sourceLabel = if (loaded.format == ComicFormat.ONLINE) {
             val srcKey = VeneraScriptParser.parseVeneraComicUri(loaded.sourceUri)?.first.orEmpty()
@@ -235,6 +303,14 @@ class ComicDetailActivity : AppCompatActivity() {
         } else {
             "尚未开始阅读"
         }
+        binding.detailProgress.apply {
+            visibility = if (lastChap != null && lastChap.pageCount > 0) View.VISIBLE else View.GONE
+            if (lastChap != null && lastChap.pageCount > 0) {
+                val portion = ((loaded.lastReadPage + 1L) * 1000L / lastChap.pageCount).toInt().coerceIn(0, 1000)
+                contentDescription = "当前章节阅读进度"
+                setProgress(portion, GlassMotion.moving)
+            }
+        }
         binding.btnRead.text = if (lastChap != null) "继续阅读" else "开始阅读"
         binding.btnRead.isEnabled = true
         styleFavoriteButton(loaded.isFavorite)
@@ -247,7 +323,7 @@ class ComicDetailActivity : AppCompatActivity() {
             binding.tvDescription.visibility = if (description.isBlank()) View.GONE else View.VISIBLE
             binding.tvDescription.text = description
             binding.tvDescription.setOnClickListener {
-                MaterialAlertDialogBuilder(this).setTitle("简介").setMessage(description)
+                KomaDialogBuilder(this, binding.tvDescription).setTitle("简介").setMessage(description)
                     .setPositiveButton("关闭", null).show()
             }
             officialUrl = url
@@ -322,7 +398,7 @@ class ComicDetailActivity : AppCompatActivity() {
             btn.text = "★ 已收藏"
             btn.backgroundTintList = ColorStateList.valueOf(if (dark) 0x48FFBE3D else 0x2EF59E0B)
             btn.strokeColor = ColorStateList.valueOf(if (dark) 0xFFFFC44D.toInt() else 0xFFEA910C.toInt())
-            btn.setTextColor(if (dark) 0xFFFFD266.toInt() else 0xFFC26A00.toInt())
+            btn.setTextColor(if (dark) 0xFFFFD266.toInt() else 0xFF864800.toInt())
         } else {
             btn.text = "☆ 收藏"
             btn.backgroundTintList = ColorStateList.valueOf(android.graphics.Color.TRANSPARENT)
@@ -347,7 +423,7 @@ class ComicDetailActivity : AppCompatActivity() {
         val c = comic ?: return
         val names = configs.map { it.name }.toTypedArray()
         val cur = configs.indexOfFirst { it.id == c.readerConfigId }.coerceAtLeast(0)
-        MaterialAlertDialogBuilder(this)
+        KomaDialogBuilder(this, binding.btnReaderConfig)
             .setTitle("选择该漫画的阅读配置")
             .setSingleChoiceItems(names, cur) { dialog, which ->
                 app.db.setComicReaderConfig(comicId, configs[which].id)
@@ -395,6 +471,7 @@ private class ChapterAdapter(
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
         val b = ItemChapterBinding.inflate(LayoutInflater.from(parent.context), parent, false)
+        GlassMotion.press(b.root, .982f)
         return VH(b)
     }
 

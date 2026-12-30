@@ -118,7 +118,24 @@ namespace KomaComic.Windows
         private double ReadPageLight(FrameworkElement plate)
         {
             if (!_readerOpen || !plate.IsVisible) return -1;
-            Point center = new Point(plate.ActualWidth * .5, plate.ActualHeight * .5);
+            return ReadPageLightAt(plate, .5);
+        }
+
+        private double ReadBarLight(FrameworkElement plate)
+        {
+            if (!_readerOpen || !plate.IsVisible) return -1;
+            double sum = 0;
+            int valid = 0;
+            for (int i = 0; i < 5; ++i) {
+                double value = ReadPageLightAt(plate, (1 + 2 * i) * .1);
+                if (value >= 0) { sum += value; ++valid; }
+            }
+            return valid >= 3 ? sum / valid : -1;
+        }
+
+        private double ReadPageLightAt(FrameworkElement plate, double position)
+        {
+            Point center = new Point(plate.ActualWidth * position, plate.ActualHeight * .5);
             try
             {
                 if (InScrollMode() && _readerScrollStack.Children.Count > 0)
@@ -163,6 +180,8 @@ namespace KomaComic.Windows
 
         private void RefreshReaderInk()
         {
+            if (_readerTopBar != null) _readerTopBar.RefreshInk();
+            if (_readerBottomCapsule != null) _readerBottomCapsule.RefreshInk();
             if (_readerPageBadge != null) _readerPageBadge.RefreshInk();
             if (_readerTranslationBall != null) _readerTranslationBall.RefreshInk();
         }

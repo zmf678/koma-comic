@@ -19,7 +19,6 @@ import com.arkreader.comic.data.DatabaseHelper
 import com.arkreader.comic.data.LockType
 import com.arkreader.comic.databinding.ActivityBookshelfManageBinding
 import com.arkreader.comic.databinding.ItemBookshelfBinding
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 
 class BookshelfManageActivity : AppCompatActivity() {
 
@@ -55,7 +54,7 @@ class BookshelfManageActivity : AppCompatActivity() {
 
     private fun showCreateShelfDialog() {
         val input = EditText(this).apply { hint = "输入新作品集名称" }
-        MaterialAlertDialogBuilder(this)
+        KomaDialogBuilder(this)
             .setTitle("新建作品集")
             .setView(input)
             .setPositiveButton("创建") { _, _ ->
@@ -115,7 +114,7 @@ class BookshelfManageActivity : AppCompatActivity() {
         container.addView(rgLock)
         container.addView(etPin)
 
-        MaterialAlertDialogBuilder(this)
+        KomaDialogBuilder(this)
             .setTitle("作品集设置与加密")
             .setView(container)
             .setPositiveButton("保存") { _, _ ->
@@ -154,7 +153,7 @@ class BookshelfManageActivity : AppCompatActivity() {
             Toast.makeText(this, "默认作品集不可删除", Toast.LENGTH_SHORT).show()
             return
         }
-        MaterialAlertDialogBuilder(this)
+        KomaDialogBuilder(this)
             .setTitle("删除作品集")
             .setMessage("确定删除作品集「${shelf.name}」吗？（不会删除漫画本身）")
             .setPositiveButton("删除") { _, _ ->

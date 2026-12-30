@@ -1,5 +1,6 @@
 ﻿param(
-    [string]$Version = "1.6.1",
+    [string]$Version = "1.6.2",
+    [switch]$GlassPreview,
     [switch]$SkipArchive
 )
 
@@ -7,7 +8,8 @@ $ErrorActionPreference = "Stop"
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoRoot = Split-Path -Parent $ScriptDir
-$RunDir = Join-Path $RepoRoot "build\windows\KomaComic-windows-x64"
+$RunFolder = if ($GlassPreview) { "KomaComic-glass-preview" } else { "KomaComic-windows-x64" }
+$RunDir = Join-Path $RepoRoot "build\windows\$RunFolder"
 # Always build a clean distribution. Never archive or recursively delete a live portable installation.
 $StageRoot = [IO.Path]::GetFullPath((Join-Path $RepoRoot "build\windows"))
 $OutAppDir = Join-Path $StageRoot ("stage-" + [guid]::NewGuid().ToString("N"))
@@ -155,6 +157,8 @@ public static class HlslCompilerHelper
 "@
 
 [HlslCompilerHelper]::CompileToFile($HlslPath, "main_ps2", "ps_2_0", $Ps2Path)
+$PairPath = Join-Path $ShaderOutDir "LiquidGlass_pair.ps"
+[HlslCompilerHelper]::CompileToFile($HlslPath, "main_pair", "ps_2_0", $PairPath)
 
 Write-Host "==> [4/5] 编译原生 WPF 高清版 KomaComic.exe (Per-Monitor V2 DPI)..."
 $ExePath = Join-Path $OutAppDir "KomaComic.exe"
@@ -173,6 +177,7 @@ $cscArgs = @(
     "/win32icon:$IconPath",
     "/win32manifest:$ManifestPath",
     "/resource:$Ps2Path,LiquidGlass_ps2.ps",
+    "/resource:$PairPath,LiquidGlass_pair.ps",
     "/out:$ExePath",
     "/r:System.dll",
     "/r:System.Core.dll",
@@ -201,6 +206,7 @@ $cscArgs = @(
     (Join-Path $ScriptDir "DavLibrary.cs"),
     (Join-Path $ScriptDir "ChapterComments.cs"),
     (Join-Path $ScriptDir "LiquidGlass.cs"),
+    (Join-Path $ScriptDir "GlassMotion.cs"),
     (Join-Path $ScriptDir "DirectMangaTranslation.cs"),
     (Join-Path $ScriptDir "LightBalloonFinder.cs"),
     (Join-Path $ScriptDir "TranslationRequestQueue.cs"),
@@ -211,6 +217,7 @@ $cscArgs = @(
     (Join-Path $ScriptDir "GithubFeedback.cs")
 )
 
+if ($GlassPreview) { $cscArgs += '/define:GLASS_PREVIEW' }
 & $CscExe @cscArgs
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path $ExePath)) {
     throw "编译 KomaComic.exe 失败"
@@ -234,7 +241,8 @@ Copy-Item -Path (Join-Path $OutAppDir "assets\*") -Destination $RunAssets -Recur
 
 if (-not $SkipArchive) {
     if (-not (Test-Path $ReleaseDir)) { New-Item -ItemType Directory -Path $ReleaseDir -Force | Out-Null }
-    $ZipPath = Join-Path $ReleaseDir "KomaComic-v$Version-windows-x64.zip"
+    $Suffix = if ($GlassPreview) { "-glass-preview" } else { "" }
+    $ZipPath = Join-Path $ReleaseDir "KomaComic-v$Version$Suffix-windows-x64.zip"
     if (Test-Path $ZipPath) { Remove-Item -Path $ZipPath -Force }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [System.IO.Compression.ZipFile]::CreateFromDirectory($OutAppDir, $ZipPath, [System.IO.Compression.CompressionLevel]::Optimal, $false)

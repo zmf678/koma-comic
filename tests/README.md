@@ -6,6 +6,10 @@
 
 预览版基线和两个取景路径的差异见[重构记录](../docs/liquid-glass/preview.md)。Android 测试程序仍指向普通 Debug 包，独立的 `glassPreview` 包用于手动对照。
 
+[三档外观复测](../docs/liquid-glass/redesign.md#复测)覆盖六个材质预设。执行 `node tests/glass-matrix.cjs` 只复核已归档的双端 216 行。要测新构建，先分别运行 Android 与 Windows 的 GlassProbe，并把两个输出文件传给脚本。
+
+[折射色带复测](../docs/liquid-glass/dynamics/README.md#光学探针)以两端各 21 个读数比较两版的边缘位移与中心漂移。默认 `node tests/glass-optics.cjs` 使用已归档数据。传入结果目录可检查重新渲染的四份 CSV。
+
 ## 快速检查
 
 ```powershell
@@ -28,14 +32,14 @@ adb -s $serial install -r build/reader-test/probe.apk
 adb -s $serial shell am instrument -w -e mode fresh org.koma.audit/.Probe
 ```
 
-覆盖升级单独用一个空白模拟器。把旧版和新版 APK 路径换成测试用包，在同一设备内按以下顺序运行，两个阶段之间保留所有数据。默认用 v1.6.0 的数据库版本 7 验证覆盖升级。seed158 同时适用于 v1.5.8 和 v1.6.0，会在独立测试环境中开启玻璃并检查覆盖后是否保留。若要验证版本 6 的遗留失效书签，可改用 v1.5.7，并把 seed158 换成 seed。
+覆盖升级单独用一个空白模拟器。把旧版和新版 APK 路径换成测试用包，在同一设备内按以下顺序运行，两个阶段之间保留所有数据。默认用 v1.6.1 的数据库版本 7 验证覆盖升级。seed158 适用于 v1.5.8 至 v1.6.1，会在独立测试环境中开启玻璃并检查覆盖后是否保留。若要验证版本 6 的遗留失效书签，可改用 v1.5.7，并把 seed158 换成 seed。
 
 ```powershell
-adb -s $serial install -r KomaComic-v1.6.0-android.apk
+adb -s $serial install -r KomaComic-v1.6.1-android.apk
 adb -s $serial install -r build/reader-test/probe.apk
 adb -s $serial shell am instrument -w -e mode seed158 org.koma.audit/.Probe
 adb -s $serial shell am instrument -w -e mode checkSeed org.koma.audit/.Probe
-adb -s $serial install -r KomaComic-v1.6.1-android.apk
+adb -s $serial install -r KomaComic-v1.6.2-android.apk
 adb -s $serial shell am instrument -w -e mode verify org.koma.audit/.Probe
 ```
 

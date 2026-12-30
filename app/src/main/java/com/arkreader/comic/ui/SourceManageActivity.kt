@@ -38,7 +38,6 @@ import com.arkreader.comic.databinding.ActivitySourceManageBinding
 import com.arkreader.comic.databinding.ItemComicSourceBinding
 import com.arkreader.comic.engine.SourceRepoClient
 import com.google.android.material.button.MaterialButton
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -150,7 +149,7 @@ class SourceManageActivity : AppCompatActivity() {
             hint = "GitHub 仓库链接或 index.json 链接"
         }
         box.addView(input)
-        MaterialAlertDialogBuilder(this)
+        KomaDialogBuilder(this)
             .setTitle("订阅 Venera 动漫源仓库")
             .setMessage("支持 GitHub 仓库链接（默认 zmf678/venera-sources）或标准 index.json 列表")
             .setView(box)
@@ -335,7 +334,7 @@ class SourceManageActivity : AppCompatActivity() {
         root.addView(bar)
         root.addView(rv)
 
-        MaterialAlertDialogBuilder(this)
+        KomaDialogBuilder(this)
             .setTitle("选择要添加的漫画源 (${repoItems.size})")
             .setView(root)
             .setPositiveButton("安装所选") { _, _ ->
@@ -565,7 +564,7 @@ class SourceManageActivity : AppCompatActivity() {
                 container.addView(btnReg)
             }
 
-            val builder = MaterialAlertDialogBuilder(this@SourceManageActivity)
+            val builder = KomaDialogBuilder(this@SourceManageActivity)
                 .setTitle("${src.name} 账号")
                 .setView(scroll)
                 .setNegativeButton("关闭", null)
@@ -651,7 +650,7 @@ class SourceManageActivity : AppCompatActivity() {
         box.addView(tvUrl)
         box.addView(webView)
 
-        loginDialog = MaterialAlertDialogBuilder(this)
+        loginDialog = KomaDialogBuilder(this)
             .setTitle("${src.name} 网页登录")
             .setView(box)
             .setPositiveButton("我已完成登录") { _, _ ->
@@ -687,7 +686,7 @@ class SourceManageActivity : AppCompatActivity() {
         val input = EditText(this).apply {
             hint = "输入 .js 漫画源直链"
         }
-        MaterialAlertDialogBuilder(this)
+        KomaDialogBuilder(this)
             .setTitle("导入 Venera JS 源链接")
             .setView(input)
             .setPositiveButton("下载导入") { _, _ ->
@@ -786,7 +785,7 @@ class SourceManageActivity : AppCompatActivity() {
                 addView(container)
             }
 
-            MaterialAlertDialogBuilder(this@SourceManageActivity)
+            KomaDialogBuilder(this@SourceManageActivity)
                 .setTitle("${src.name} 设置")
                 .setView(scroll)
                 .setPositiveButton("保存") { _, _ ->
@@ -810,7 +809,7 @@ class SourceManageActivity : AppCompatActivity() {
         } else {
             "确定删除漫画源「${src.name}」吗？"
         }
-        MaterialAlertDialogBuilder(this)
+        KomaDialogBuilder(this)
             .setTitle("移除漫画源")
             .setMessage(msg)
             .setPositiveButton("删除") { _, _ ->

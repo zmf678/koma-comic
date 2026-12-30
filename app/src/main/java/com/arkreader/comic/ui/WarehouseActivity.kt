@@ -21,7 +21,6 @@ import com.arkreader.comic.data.WarehouseType
 import com.arkreader.comic.databinding.ActivityWarehouseBinding
 import com.arkreader.comic.databinding.ItemWarehouseBinding
 import com.arkreader.comic.engine.LocalScanner
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -142,7 +141,7 @@ class WarehouseActivity : AppCompatActivity() {
         container.addView(cbHideGallery)
         container.addView(cbNomedia)
 
-        MaterialAlertDialogBuilder(this)
+        KomaDialogBuilder(this)
             .setTitle("仓库配置")
             .setView(container)
             .setPositiveButton("保存") { _, _ ->
@@ -174,7 +173,7 @@ class WarehouseActivity : AppCompatActivity() {
     }
 
     private fun confirmDelete(wh: Warehouse) {
-        MaterialAlertDialogBuilder(this)
+        KomaDialogBuilder(this)
             .setTitle("删除仓库")
             .setMessage("确定移除仓库「${wh.name}」及其索引数据吗？（不会删除原始文件）")
             .setPositiveButton("移除") { _, _ ->

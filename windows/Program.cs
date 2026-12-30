@@ -91,7 +91,7 @@ namespace KomaComic.Windows
 
     internal static class Program
     {
-        internal const string AppVersion = "1.6.1";
+        internal const string AppVersion = "1.6.2";
         internal const string GithubRepoSlug = "zmf678/koma-comic";
 
         [STAThread]
@@ -102,7 +102,11 @@ namespace KomaComic.Windows
 
             string baseDir = AppDomain.CurrentDomain.BaseDirectory;
             string assetsDir = Path.Combine(baseDir, "assets");
+#if GLASS_PREVIEW
+            string dataDir = Path.Combine(baseDir, "data-glass-preview");
+#else
             string dataDir = Path.Combine(baseDir, "data");
+#endif
             Directory.CreateDirectory(dataDir);
 
             bool isSmokeTest = false;
@@ -127,6 +131,7 @@ namespace KomaComic.Windows
             app.ShutdownMode = ShutdownMode.OnMainWindowClose;
 
             AppServices services = new AppServices(baseDir, assetsDir, dataDir);
+            UiTheme.GlassAppearance = services.GlassAppearance;
             UiTheme.ApplyTheme(app, services.ThemeMode, services.GlassMaterial);
             services.StartBackend();
 
@@ -295,6 +300,15 @@ namespace KomaComic.Windows
 
         public static bool IsDarkActive { get; private set; }
         public static bool IsGlassActive { get; private set; }
+        public static int GlassAppearance { get; set; }
+#if GLASS_PREVIEW
+        internal static bool TryGlassMotion { get; set; }
+        internal static bool GlassCanMove { get { return SystemParameters.ClientAreaAnimation ||
+            (TryGlassMotion && CanSample); } }
+#else
+        internal static bool GlassCanMove { get { return SystemParameters.ClientAreaAnimation; } }
+#endif
+        public static bool CanSample { get { return IsGlassActive && GlassAppearance != 2 && !SystemParameters.HighContrast; } }
 
         public static void ApplyTheme(Application app, string mode, bool glass = false)
         {
@@ -318,6 +332,7 @@ namespace KomaComic.Windows
 
             IsDarkActive = dark;
             IsGlassActive = glass;
+            GlassMotion.SetPalette(app, dark);
             Dictionary<string, Color> palette = dark ? DarkColors : LightColors;
             foreach (KeyValuePair<string, Color> kv in palette)
             {
@@ -456,7 +471,7 @@ namespace KomaComic.Windows
                 "<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' " +
                 "xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='{x:Type Slider}'>" +
                 "<Grid VerticalAlignment='Center' MinHeight='22'>" +
-                "<Border Height='5' CornerRadius='2.5' Background='#3EFFFFFF' VerticalAlignment='Center'/>" +
+                "<Border Height='5' CornerRadius='2.5' Background='{TemplateBinding Background}' VerticalAlignment='Center'/>" +
                 "<Track x:Name='PART_Track'>" +
                 "<Track.DecreaseRepeatButton>" +
                 "<RepeatButton Command='Slider.DecreaseLarge' FocusVisualStyle='{x:Null}'>" +
@@ -527,6 +542,9 @@ namespace KomaComic.Windows
             }
             tpl.Triggers.Add(hover);
 
+            var focus = new Trigger { Property = UIElement.IsKeyboardFocusedProperty, Value = true };
+            focus.Setters.Add(new Setter(Border.BorderBrushProperty, new DynamicResourceExtension("Brush.NavActive"), "bd"));
+            tpl.Triggers.Add(focus);
             Trigger pressed = new Trigger();
             pressed.Property = ButtonBase.IsPressedProperty;
             pressed.Value = true;
@@ -577,7 +595,6 @@ namespace KomaComic.Windows
         public static Style BuildPillButtonStyle(bool primary, bool danger)
         {
             Style st = new Style(typeof(Button));
-            st.Setters.Add(new Setter(FrameworkElement.FocusVisualStyleProperty, null));
             st.Setters.Add(new Setter(Control.FontSizeProperty, 13.0));
             st.Setters.Add(new Setter(Control.FontWeightProperty, FontWeights.SemiBold));
             st.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(14, 7, 14, 7)));
@@ -614,8 +631,8 @@ namespace KomaComic.Windows
         {
             Button b = new Button();
             b.Content = text;
-            b.FocusVisualStyle = null;
             b.Style = BuildPillButtonStyle(primary, danger);
+            GlassMotion.Press(b);
             return b;
         }
 
@@ -624,8 +641,8 @@ namespace KomaComic.Windows
             CheckBox cb = new CheckBox();
             cb.IsChecked = initialChecked;
             cb.Cursor = Cursors.Hand;
-            cb.FocusVisualStyle = null;
             cb.Template = CreateToggleSwitchTemplate();
+            GlassMotion.Toggle(cb);
             return cb;
         }
     }
@@ -875,6 +892,7 @@ namespace KomaComic.Windows
         public string ProfileAvatarPath { get { return Path.Combine(DataDir, "profile-avatar.jpg"); } }
         public ReadingActivity ReadingActivity { get; private set; }
         public bool GlassMaterial { get; set; }
+        public int GlassAppearance { get; set; }
         public bool WallpaperEnabled { get; set; }
         public string TranslationServer { get; set; }
         public string TranslationConfig { get; set; }
@@ -922,6 +940,9 @@ namespace KomaComic.Windows
             UnlockedCollections = new Dictionary<string, bool>();
             ComicPrefs = new Dictionary<string, ReaderPrefModel>();
             ThemeMode = "dark";
+#if GLASS_PREVIEW
+            GlassMaterial = true;
+#endif
             ActiveHomeMode = "zaimanhua";
             LastSource = "zaimanhua";
             TranslationServer = "";
@@ -1786,6 +1807,15 @@ namespace KomaComic.Windows
             return count;
         }
 
+        public int KnownPageCount(string id)
+        {
+            lock (_warehouseLock)
+            {
+                LocalComicRecord record;
+                return _localComicsById.TryGetValue(id, out record) ? record.PageCount : 0;
+            }
+        }
+
         public List<ComicCardModel> GetLocalComicCards()
         {
             lock (_warehouseLock)
@@ -2008,6 +2038,7 @@ namespace KomaComic.Windows
                         ActiveHomeMode = JsonUtil.GetStr(st, "activeHomeMode", "zaimanhua");
                         LastSource = JsonUtil.GetStr(st, "lastSource", ActiveHomeMode);
                         GlassMaterial = JsonUtil.GetBool(st, "glassMaterial", false);
+                        GlassAppearance = Math.Max(0, Math.Min(2, JsonUtil.GetInt(st, "glassAppearance", 0)));
                         WallpaperEnabled = JsonUtil.GetBool(st, "wallpaperEnabled", false);
                         TranslationServer = JsonUtil.GetStr(st, "translationServer", "");
                         TranslationConfig = JsonUtil.GetStr(st, "translationConfig", TranslationConfig);
@@ -2159,6 +2190,7 @@ namespace KomaComic.Windows
                     root["lastSource"] = LastSource;
                     root["splitShelves"] = true;
                     root["glassMaterial"] = GlassMaterial;
+                    root["glassAppearance"] = GlassAppearance;
                     root["wallpaperEnabled"] = WallpaperEnabled;
                     root["translationServer"] = TranslationServer;
                     root["translationConfig"] = TranslationConfig;
@@ -3437,12 +3469,28 @@ namespace KomaComic.Windows
         private Grid _viewCollections;
         private Grid _viewWarehouse;
         private Grid _viewSettings;
+        private StackPanel _settingsGroups;
 
         // Home UI
         private TextBox _searchBox;
         private Button _btnSearch;
         private StackPanel _chipsPanel;
         private LiquidGlassSurface _browseBar;
+        private LiquidGlassSurface _searchTools;
+#if GLASS_PREVIEW
+        private CheckBox _previewGlassMotion;
+
+        private void RefreshMotionTrial()
+        {
+            if (_previewGlassMotion == null) return;
+            bool offer = UiTheme.CanSample && !SystemParameters.ClientAreaAnimation;
+            _previewGlassMotion.Visibility = offer ? Visibility.Visible : Visibility.Collapsed;
+            if (!offer) _previewGlassMotion.IsChecked = false;
+        }
+#endif
+        private Action _arrangeHeader;
+        private Border _railSelection;
+        private readonly TranslateTransform _railTravel = new TranslateTransform();
         private TextBlock _sourceHeading;
         private StackPanel _channelTabs;
         private Button _sourceActionsButton;
@@ -3450,6 +3498,7 @@ namespace KomaComic.Windows
         private StackPanel _profileBody;
         private Button _profileDockButton;
         private Grid _backdropStage;
+        private Grid _homeBackdrop;
         private Grid _ambientOrbLayer;
         private Grid _homeAmbientOrbLayer;
         private Image _homeWallpaper;
@@ -3627,6 +3676,9 @@ namespace KomaComic.Windows
             _jsRunner = new VeneraJsRunner(services, Dispatcher);
 
             Title = "页光 Koma v" + Program.AppVersion;
+#if GLASS_PREVIEW
+            Title += " · 玻璃预览";
+#endif
             Width = 1360;
             Height = 860;
             MinWidth = 960;
@@ -3653,6 +3705,8 @@ namespace KomaComic.Windows
             Deactivated += delegate { StopReadingClock(); };
             PreviewKeyDown += OnMainPreviewKeyDown;
             Loaded += OnMainWindowLoaded;
+            SystemParameters.StaticPropertyChanged += OnDisplayPreferenceChanged;
+            Closed += delegate { SystemParameters.StaticPropertyChanged -= OnDisplayPreferenceChanged; };
             Closing += delegate (object s, System.ComponentModel.CancelEventArgs e)
             {
                 FlushReaderProgress();
@@ -3667,6 +3721,19 @@ namespace KomaComic.Windows
             base.OnSourceInitialized(e);
             IntPtr hwnd = new WindowInteropHelper(this).Handle;
             NativeMethods.ApplyDarkTitleBar(hwnd, UiTheme.IsDarkActive);
+        }
+
+        private void OnDisplayPreferenceChanged(object sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName != "HighContrast" && e.PropertyName != "ClientAreaAnimation") return;
+            Dispatcher.BeginInvoke(new Action(delegate {
+                if (!IsLoaded) return;
+#if GLASS_PREVIEW
+                RefreshMotionTrial();
+#endif
+                if (_arrangeHeader != null) _arrangeHeader();
+                LiquidGlassRegistry.RefreshAll(UiTheme.IsDarkActive, _services.GlassMaterial);
+            }));
         }
 
         private void OnMainWindowLoaded(object sender, RoutedEventArgs e)
@@ -3799,7 +3866,14 @@ namespace KomaComic.Windows
 
             StackPanel dock = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
             StackPanel destinations = new StackPanel();
-            LiquidGlassSurface capsule = MakeDockPlate(destinations, 34, false);
+            Grid track = new Grid();
+            _railSelection = new Border { Height = 55, Margin = new Thickness(0, 1, 0, 0),
+                CornerRadius = new CornerRadius(27.5), VerticalAlignment = VerticalAlignment.Top,
+                IsHitTestVisible = false, RenderTransform = _railTravel, Visibility = Visibility.Collapsed };
+            _railSelection.SetResourceReference(Border.BackgroundProperty, "Brush.NavGlassSelected");
+            track.Children.Add(_railSelection);
+            track.Children.Add(destinations);
+            LiquidGlassSurface capsule = MakeDockPlate(track, 37, false);
             capsule.ContentPadding = new Thickness(6, 7, 6, 7);
             dock.Children.Add(capsule);
 
@@ -3828,6 +3902,7 @@ namespace KomaComic.Windows
                     Template = UiTheme.CreateRoundedButtonTemplate(settings ? 28 : 24, "Brush.NavGlassSelected"),
                     ToolTip = labels[index]
                 };
+                button.ClearValue(Control.FocusVisualStyleProperty);
                 System.Windows.Automation.AutomationProperties.SetName(button, labels[index]);
                 button.Click += delegate { SwitchMainTab(tab); };
                 _railButtons[index] = button;
@@ -3861,12 +3936,26 @@ namespace KomaComic.Windows
             _viewProfile.Visibility = idx == 5 ? Visibility.Visible : Visibility.Collapsed;
             if (idx == 5) RefreshReadingProfile();
 
+            bool movingIndicator = _railSelection.IsVisible && GlassMotion.Moving;
+            _railSelection.Visibility = idx >= 0 && idx < 3 ? Visibility.Visible : Visibility.Collapsed;
+            if (_railSelection.Visibility == Visibility.Visible) {
+                double previous = _railTravel.Y;
+                _railTravel.BeginAnimation(TranslateTransform.YProperty, null);
+                _railTravel.Y = idx * _railButtons[0].Height;
+                if (movingIndicator && Math.Abs(previous - _railTravel.Y) > .1)
+                    _railTravel.BeginAnimation(TranslateTransform.YProperty,
+                        new DoubleAnimation(previous, _railTravel.Y, TimeSpan.FromMilliseconds(285)) {
+                            EasingFunction = new BackEase { Amplitude = .39, EasingMode = EasingMode.EaseOut },
+                            FillBehavior = FillBehavior.Stop
+                        });
+            }
             for (int i = 0; i < _railButtons.Length; i++)
             {
                 Button b = _railButtons[i];
                 if (i == idx || idx == 4 && i == 3)
                 {
-                    b.SetResourceReference(Control.BackgroundProperty, "Brush.NavGlassSelected");
+                    if (i == 3) b.SetResourceReference(Control.BackgroundProperty, "Brush.NavGlassSelected");
+                    else b.Background = Brushes.Transparent;
                     b.SetResourceReference(Control.ForegroundProperty, "Brush.NavActive");
                 }
                 else
@@ -3883,7 +3972,13 @@ namespace KomaComic.Windows
             if (idx == 1) RenderCollectionsView();
             if (idx == 2) SwitchHomeMode("fav");
             if (idx == 4) RenderWarehouseView();
-            if (SystemParameters.ClientAreaAnimation)
+            if (GlassMotion.Moving && idx == 3)
+            {
+                int order = 0;
+                foreach (FrameworkElement group in _settingsGroups.Children)
+                    GlassMotion.Reveal(group, .982, 15, 36 * order++);
+            }
+            else if (SystemParameters.ClientAreaAnimation)
             {
                 Grid selected = idx == 1 ? _viewCollections : idx == 3 ? _viewSettings : idx == 4 ? _viewWarehouse : idx == 5 ? _viewProfile : _viewHome;
                 selected.BeginAnimation(UIElement.OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(
@@ -3897,7 +3992,7 @@ namespace KomaComic.Windows
 
             // Layer 0: Full-bleed Home Backdrop Stage (direct background + shared frozen wallpaper + live scrolling comic feed)
             // Zero nested VisualBrush: floating Search Bar & Unified Browse Bar sample this stage directly (depth-1).
-            Grid homeBackdrop = new Grid();
+            Grid homeBackdrop = _homeBackdrop = new Grid();
             homeBackdrop.SetResourceReference(Panel.BackgroundProperty, "Brush.Bg");
             _homeAmbientOrbLayer = BuildAmbientOrbLayer(96);
             homeBackdrop.Children.Add(_homeAmbientOrbLayer);
@@ -3949,13 +4044,14 @@ namespace KomaComic.Windows
             scrollEdge.SetResourceReference(Border.BackgroundProperty, "Brush.Bg");
             scrollEdge.OpacityMask = new LinearGradientBrush(Colors.Black, Colors.Transparent, 90);
             homeBackdrop.Children.Add(scrollEdge);
-            _homeFeedScroll.ScrollChanged += delegate {
-                scrollEdge.Opacity = _services.GlassMaterial ? Math.Min(.62, Math.Max(0, _homeFeedScroll.VerticalOffset / 48.0)) : 0;
-            };
             g.Children.Add(homeBackdrop);
 
             // Layer 1: Floating Liquid Glass Header (Search Bar + Unified Browse Bar)
-            StackPanel floatingHeader = new StackPanel { VerticalAlignment = VerticalAlignment.Top };
+            var floatingHeader = new Grid { VerticalAlignment = VerticalAlignment.Top };
+            floatingHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            floatingHeader.ColumnDefinitions.Add(new ColumnDefinition());
+            floatingHeader.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            floatingHeader.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             floatingHeader.SizeChanged += delegate
             {
                 if (floatingHeader.ActualHeight > 20)
@@ -3966,18 +4062,25 @@ namespace KomaComic.Windows
             };
 
             // Row 0: Search Toolbar
-            Grid toolbar = new Grid { Margin = new Thickness(20, 14, 20, 10) };
-            toolbar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            toolbar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            LiquidGlassSurface searchBorder = new LiquidGlassSurface(homeBackdrop, LiquidGlassPreset.FrostedBar, 22, false, false)
+            var controls = new Grid();
+            controls.ColumnDefinitions.Add(new ColumnDefinition());
+            controls.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var toolbar = _searchTools = new LiquidGlassSurface(homeBackdrop, LiquidGlassPreset.ToolbarPair, 24)
             {
-                ContentPadding = new Thickness(14, 4, 6, 4)
+                Margin = new Thickness(20, 14, 20, 10), Child = controls
             };
+
+            var searchBorder = new Border { Padding = new Thickness(14, 4, 6, 4) };
 
             DockPanel searchDock = new DockPanel();
             _btnSearch = UiTheme.MakeButton("搜索", true, false);
             _btnSearch.Padding = new Thickness(16, 5, 16, 5);
+            System.Windows.Automation.AutomationProperties.SetName(_btnSearch, "搜索");
+            var magnifier = new TextBlock { Text = "\uE721", FontFamily = new FontFamily("Segoe MDL2 Assets"),
+                FontSize = 15, Margin = new Thickness(3, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center };
+            magnifier.SetResourceReference(TextBlock.ForegroundProperty, "Brush.TextMuted");
+            DockPanel.SetDock(magnifier, Dock.Left);
+            searchDock.Children.Add(magnifier);
             DockPanel.SetDock(_btnSearch, Dock.Right);
             searchDock.Children.Add(_btnSearch);
 
@@ -4007,7 +4110,7 @@ namespace KomaComic.Windows
             _searchBox.TextChanged += delegate { _searchHint.Visibility = _searchBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed; };
             searchDock.Children.Add(searchField);
             searchBorder.Child = searchDock;
-            toolbar.Children.Add(searchBorder);
+            controls.Children.Add(searchBorder);
 
             _btnSearch.Click += delegate (object s, RoutedEventArgs e) { SubmitHomeSearch(); };
 
@@ -4040,16 +4143,20 @@ namespace KomaComic.Windows
             rightBtns.Margin = new Thickness(3);
             rightBtns.Children.Add(btnRefresh);
             rightBtns.Children.Add(btnDensity);
-            var toolGroup = new LiquidGlassSurface(homeBackdrop, LiquidGlassPreset.SubtlePill, 26, false, true)
-            {
-                Margin = new Thickness(10, 0, 0, 0), MinHeight = 44, Child = rightBtns
-            };
+            var toolGroup = new Border { Margin = new Thickness(10, 0, 0, 0), MinHeight = 44, Child = rightBtns };
             Grid.SetColumn(toolGroup, 1);
-            toolbar.Children.Add(toolGroup);
+            controls.Children.Add(toolGroup);
+            Action followScroll = delegate {
+                double offset = Math.Max(0, _homeFeedScroll.VerticalOffset);
+                scrollEdge.Opacity = UiTheme.CanSample ? .48 * Math.Min(1, offset / 38.4) : 0;
+                toolbar.ArrangePair(toolGroup.ActualWidth, toolGroup.Margin.Left, offset);
+            };
+            toolGroup.SizeChanged += delegate { followScroll(); };
+            _homeFeedScroll.ScrollChanged += delegate { followScroll(); };
             floatingHeader.Children.Add(toolbar);
 
             // Row 1: Unified Single-Row Liquid Glass Source + Channel + Category Bar
-            _browseBar = new LiquidGlassSurface(homeBackdrop, LiquidGlassPreset.FrostedBar, 20, false, false)
+            _browseBar = new LiquidGlassSurface(homeBackdrop, LiquidGlassPreset.FrostedBar, 24, false, false)
             {
                 ContentPadding = new Thickness(10, 6, 10, 6),
                 Margin = new Thickness(20, 0, 20, 10)
@@ -4089,6 +4196,26 @@ namespace KomaComic.Windows
 
             _browseBar.Child = unifiedRow;
             floatingHeader.Children.Add(_browseBar);
+            // Only allocate a second line when there really are channels to browse.
+            // Reposition existing controls so text, IME composition and focus survive.
+            _arrangeHeader = delegate {
+                bool compact = _services.GlassMaterial &&
+                    (_services.ActiveHomeMode == "local" || _services.ActiveHomeMode == "fav");
+                Grid.SetColumn(toolbar, compact ? 1 : 0);
+                Grid.SetColumnSpan(toolbar, compact ? 1 : 2);
+                Grid.SetRow(_browseBar, compact ? 0 : 1);
+                Grid.SetColumnSpan(_browseBar, compact ? 1 : 2);
+                _browseBar.MaxWidth = compact ? 310 : double.PositiveInfinity;
+                _chipsPanel.MaxWidth = compact ? 225 : double.PositiveInfinity;
+                _browseBar.MinHeight = compact ? 44 : 0;
+                _browseBar.Margin = compact ? new Thickness(20, 14, 0, 10) : new Thickness(20, 0, 20, 10);
+                toolbar.Margin = new Thickness(compact ? 10 : 20, 14, 20, 10);
+                _sourceActionsButton.Content = compact ? "⋯" : "更多 ⋯";
+                _sourceActionsButton.ToolTip = "更多操作";
+                System.Windows.Automation.AutomationProperties.SetName(_sourceActionsButton, "更多操作");
+                followScroll();
+            };
+            _arrangeHeader();
             g.Children.Add(floatingHeader);
 
             return g;
@@ -4096,6 +4223,7 @@ namespace KomaComic.Windows
 
         private void RebuildHomeChips()
         {
+            _arrangeHeader();
             _chipsPanel.Children.Clear();
             if (_services.ActiveHomeMode == "fav")
             {
@@ -4178,7 +4306,8 @@ namespace KomaComic.Windows
         {
             Button b = new Button
             {
-                Content = label,
+                Content = new TextBlock { Text = label, TextTrimming = TextTrimming.CharacterEllipsis },
+                ToolTip = label, MaxWidth = 210,
                 Margin = new Thickness(0, 0, 8, 0),
                 Padding = new Thickness(13, 6, 13, 6),
                 FontSize = 12.5,
@@ -4408,7 +4537,7 @@ namespace KomaComic.Windows
 
         private void OpenBrowseActions()
         {
-            ContextMenu menu = new ContextMenu { PlacementTarget = _sourceActionsButton, Placement = PlacementMode.Bottom };
+            ContextMenu menu = GlassMotion.Menu(_sourceActionsButton, PlacementMode.Bottom, () => _homeBackdrop);
             Action<string, Action> add = delegate (string title, Action action)
             {
                 MenuItem item = new MenuItem { Header = title };
@@ -4680,7 +4809,7 @@ namespace KomaComic.Windows
             DockPanel.SetDock(footer, Dock.Bottom);
             Button btnClose = UiTheme.MakeButton("关闭", false, false);
             btnClose.IsCancel = true;
-            btnClose.Click += delegate { dlg.Close(); };
+            btnClose.Click += delegate { GlassMotion.Dismiss(dlg); };
             footer.Children.Add(btnClose);
             root.Children.Add(footer);
 
@@ -5070,7 +5199,7 @@ namespace KomaComic.Windows
             outer.Child = stack;
 
 
-            ContextMenu actions = new ContextMenu();
+            ContextMenu actions = GlassMotion.Menu(sample: () => _viewHome.IsVisible ? _homeBackdrop : _viewCollections);
             MenuItem favoriteAction = new MenuItem();
             MenuItem shelfAction = new MenuItem { Header = "管理书架" };
             actions.Opened += delegate { favoriteAction.Header = IsFavorite(card) ? "取消收藏" : "加入收藏"; };
@@ -5080,6 +5209,9 @@ namespace KomaComic.Windows
                 favBadge.Visibility = (IsFavorite(card) && _services.ActiveHomeMode != "fav") ? Visibility.Visible : Visibility.Collapsed;
             };
             shelfAction.Click += delegate { OpenAddToCollectionDialog(card, this); };
+            var details = new MenuItem { Header = "作品详情" };
+            details.Click += delegate { OpenComicDetailDialog(card); };
+            actions.Items.Add(details);
             actions.Items.Add(favoriteAction);
             if (card.IsLocal) actions.Items.Add(shelfAction);
             outer.ContextMenu = actions;
@@ -5646,13 +5778,15 @@ namespace KomaComic.Windows
                 if (card.Tags == null || card.Tags.Count == 0) card.Tags = cached.Tags;
             }
             SourceItem src = _services.Sources.Find(delegate (SourceItem s) { return s.Key == card.SourceKey; });
-            Window dlg = CreateStyledDialog(card.Title, 820, 620);
+            Window dlg = CreateStyledDialog(card.Title, card.IsLocal ? 622 : 820, card.IsLocal ? 390 : 660);
+            dlg.MinWidth = Math.Min(dlg.MaxWidth, 520);
+            dlg.MinHeight = Math.Min(dlg.MaxHeight, card.IsLocal ? 344 : 420);
             StackPanel loadingPanel = new StackPanel { Margin = new Thickness(24) };
             TextBlock status = new TextBlock { Text = "正在加载漫画详情与章节列表…", TextWrapping = TextWrapping.Wrap };
             AddComicPreviewMetadata(loadingPanel, card.Tags, card.Description, 110);
             if (!string.IsNullOrEmpty(card.OfficialUrl))
                 AddBrowseButton(loadingPanel, "打开原作品", delegate { OpenComicWebsite(card.OfficialUrl); });
-            if (!string.IsNullOrEmpty(card.CoverUrl))
+            if (!card.IsLocal && !string.IsNullOrEmpty(card.CoverUrl))
             {
                 Image cachedCover = new Image { Width = 126, Height = 164, HorizontalAlignment = HorizontalAlignment.Left, Stretch = Stretch.Uniform };
                 loadingPanel.Children.Add(cachedCover);
@@ -5666,8 +5800,22 @@ namespace KomaComic.Windows
 
             try
             {
-                if (src == null) throw new InvalidOperationException("找不到所属漫画源");
-                ComicDetailModel detail = await _jsRunner.LoadComicDetailAsync(src, card.Id, card.Headers);
+                ComicDetailModel detail;
+                if (card.IsLocal)
+                {
+                    detail = new ComicDetailModel
+                    {
+                        Title = card.Title, SubTitle = card.SubTitle, Description = card.Description,
+                        Tags = card.Tags ?? new List<string>(),
+                        Chapters = new List<ChapterItem>()
+                    };
+                }
+                else
+                {
+                    if (src == null) throw new InvalidOperationException("找不到所属漫画源");
+                    detail = await _jsRunner.LoadComicDetailAsync(src, card.Id, card.Headers);
+                }
+                if (!dlg.IsVisible) return;
                 if (!string.IsNullOrWhiteSpace(detail.Description)) card.Description = detail.Description;
                 if (detail.Tags.Count > 0) card.Tags = detail.Tags;
                 if (!string.IsNullOrEmpty(detail.OfficialUrl)) card.OfficialUrl = detail.OfficialUrl;
@@ -5683,7 +5831,7 @@ namespace KomaComic.Windows
                         if (!string.IsNullOrEmpty(detail.CoverUrl)) saved.CoverUrl = detail.CoverUrl;
                     }
                 if (!string.IsNullOrEmpty(detail.CoverUrl)) card.CoverUrl = detail.CoverUrl;
-                _services.SaveState();
+                if (!card.IsLocal) _services.SaveState();
                 Grid detailLayer = new Grid();
                 Grid detailBackdrop = new Grid { IsHitTestVisible = false };
                 detailBackdrop.SetResourceReference(Panel.BackgroundProperty, "Brush.Bg");
@@ -5695,7 +5843,9 @@ namespace KomaComic.Windows
                 };
                 if (_services.GlassMaterial)
                 {
-                    detailBackdrop.Children.Add(BuildAmbientOrbLayer());
+                    var ambient = BuildAmbientOrbLayer();
+                    ambient.Opacity = .16;
+                    detailBackdrop.Children.Add(ambient);
                     detailBackdrop.Children.Add(detailBgImg);
                 }
                 detailLayer.Children.Add(detailBackdrop);
@@ -5715,11 +5865,19 @@ namespace KomaComic.Windows
                 };
                 coverBorder.SetResourceReference(Border.BorderBrushProperty, "Brush.NavGlassRim");
                 coverBorder.Effect = UiTheme.CreateGlassShadow(UiTheme.IsDarkActive, true);
+                coverBorder.SetResourceReference(Border.BackgroundProperty, "Brush.Surface");
+                var coverArt = new Grid { Clip = new RectangleGeometry(new Rect(0, 0, 144, 200), 11, 11) };
+                var coverLabel = StatText("暂无封面", 13, true);
+                coverLabel.HorizontalAlignment = HorizontalAlignment.Center;
+                coverLabel.VerticalAlignment = VerticalAlignment.Center;
+                coverArt.Children.Add(coverLabel);
                 Image coverImg = new Image { Stretch = Stretch.UniformToFill };
-                coverBorder.Child = coverImg;
+                coverArt.Children.Add(coverImg);
+                coverBorder.Child = coverArt;
                 hero.Children.Add(coverBorder);
 
-                LoadDetailCoverAsync(detail.CoverUrl, card.CoverUrl, detail.Headers, coverImg, _services.GlassMaterial ? detailBgImg : null);
+                LoadDetailCoverAsync(detail.CoverUrl, card.CoverUrl, detail.Headers, coverImg,
+                    _services.GlassMaterial ? detailBgImg : null, card.IsLocal ? card.Id : null, coverLabel);
 
                 StackPanel infoStack = new StackPanel { Margin = new Thickness(14, 0, 0, 0) };
                 Grid.SetColumn(infoStack, 1);
@@ -5729,12 +5887,44 @@ namespace KomaComic.Windows
                 infoStack.Children.Add(subTb);
 
                 AddComicPreviewMetadata(infoStack, card.Tags, card.Description, 88);
+                if (card.IsLocal)
+                {
+                    int total = _services.KnownPageCount(card.Id);
+                    ReaderPrefModel saved;
+                    int current = _services.ComicPrefs.TryGetValue(card.Uid, out saved) ? saved.LastPage + 1 : 0;
+                    string position = current == 0 ? "尚未开始阅读" : string.Format("上次读到第 {0} 页", current);
+                    var caption = new TextBlock { Text = position, FontSize = 14, FontWeight = FontWeights.Medium,
+                        Margin = new Thickness(0, 22, 0, 8) };
+                    infoStack.Children.Add(caption);
+                    if (total > 0)
+                    {
+                        var progress = new ProgressBar { Minimum = 0, Maximum = total, Value = Math.Min(total, current),
+                            Height = 5, BorderThickness = new Thickness(0), MaxWidth = 385 };
+                        progress.SetResourceReference(Control.BackgroundProperty, "Brush.SegmentTrack");
+                        progress.SetResourceReference(Control.ForegroundProperty, "Brush.Accent");
+                        System.Windows.Automation.AutomationProperties.SetName(progress, "阅读进度");
+                        infoStack.Children.Add(progress);
+                        if (GlassMotion.Moving && current > 0)
+                            progress.BeginAnimation(RangeBase.ValueProperty, new DoubleAnimation(0, progress.Value,
+                                TimeSpan.FromMilliseconds(350)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                                FillBehavior = FillBehavior.Stop });
+                    }
+                    if (!string.IsNullOrEmpty(card.Badge))
+                    {
+                        var format = StatText(card.Badge, 13, true);
+                        format.Margin = new Thickness(0, 12, 0, 0);
+                        infoStack.Children.Add(format);
+                    }
+                }
 
-                WrapPanel actionRow = new WrapPanel { Margin = new Thickness(0, 10, 0, 0) };
+                WrapPanel actionRow = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
                 Button btnRead = UiTheme.MakeButton(string.Format("开始阅读 ({0} 话)", detail.Chapters.Count), true, false);
-                btnRead.IsEnabled = detail.Chapters.Count > 0;
+                if (card.IsLocal)
+                    btnRead.Content = _services.ComicPrefs.ContainsKey(card.Uid) ? "继续阅读" : "开始阅读";
+                btnRead.IsEnabled = card.IsLocal || detail.Chapters.Count > 0;
                 btnRead.Click += delegate (object s, RoutedEventArgs e)
                 {
+                    if (card.IsLocal) { dlg.Close(); OpenLocalComicInReader(card); return; }
                     if (detail.Chapters.Count == 0) { ShowToast("暂无可读章节"); return; }
                     ReaderPrefModel pref = null;
                     int chIdx = 0, pIdx = 0;
@@ -5751,22 +5941,36 @@ namespace KomaComic.Windows
                 actionRow.Children.Add(libraryActions);
                 if (!string.IsNullOrEmpty(card.OfficialUrl))
                     AddBrowseButton(actionRow, "打开原作品", delegate { OpenComicWebsite(card.OfficialUrl); });
-                infoStack.Children.Add(actionRow);
                 hero.Children.Add(infoStack);
+                var summary = new ScrollViewer { Content = hero, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                    HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, MaxHeight = 290 };
+                root.SizeChanged += delegate
+                {
+                    summary.MaxHeight = Math.Max(122, card.IsLocal ? root.ActualHeight - 100 : root.ActualHeight * .52);
+                };
+                var summaryCard = MakeCardBlock();
+                summaryCard.Padding = new Thickness(14);
+                summaryCard.Child = summary;
+                DockPanel.SetDock(summaryCard, Dock.Top);
+                root.Children.Add(summaryCard);
 
-                if (_services.GlassMaterial)
+                var actions = new LiquidGlassSurface(detailBackdrop, LiquidGlassPreset.FrostedBar, 28)
                 {
-                    Border heroGlass = MakeCardBlock();
-                    heroGlass.Padding = new Thickness(14);
-                    heroGlass.Child = hero;
-                    DockPanel.SetDock(heroGlass, Dock.Top);
-                    root.Children.Add(heroGlass);
-                }
-                else
+                    Child = actionRow, Margin = new Thickness(0, 0, 0, 14),
+                    HorizontalAlignment = GlassMotion.Enabled ? HorizontalAlignment.Left : HorizontalAlignment.Stretch,
+                    ContentPadding = new Thickness(10, 8, 10, 8)
+                };
+                DockPanel.SetDock(actions, Dock.Top);
+                root.Children.Add(actions);
+                if (card.IsLocal)
                 {
-                    hero.Margin = new Thickness(0, 0, 0, 14);
-                    DockPanel.SetDock(hero, Dock.Top);
-                    root.Children.Add(hero);
+                    root.LastChildFill = false;
+                    actions.Margin = new Thickness(0);
+                    detailLayer.Children.Add(root);
+                    dlg.Content = detailLayer;
+                    GlassMotion.Reveal(summaryCard, .965, 15);
+                    GlassMotion.Reveal(actions, .95, 8, 24);
+                    return;
                 }
 
                 ScrollViewer chScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
@@ -5775,7 +5979,10 @@ namespace KomaComic.Windows
                 {
                     int idx = i;
                     Button cb = UiTheme.MakeButton(detail.Chapters[i].Title, false, false);
-                    cb.Width = 176;
+                    cb.Width = 166;
+                    cb.ToolTip = detail.Chapters[i].Title;
+                    cb.Content = new TextBlock { Text = detail.Chapters[i].Title,
+                        TextTrimming = TextTrimming.CharacterEllipsis };
                     cb.Margin = new Thickness(0, 0, 8, 8);
                     cb.HorizontalContentAlignment = HorizontalAlignment.Left;
                     cb.Click += delegate (object s, RoutedEventArgs e)
@@ -5786,23 +5993,45 @@ namespace KomaComic.Windows
                     chWrap.Children.Add(cb);
                 }
                 chScroll.Content = chWrap;
-                if (_services.GlassMaterial)
+                var chapters = new DockPanel();
+                var chapterHeading = new DockPanel { Margin = new Thickness(4, 0, 4, 10) };
+                DockPanel.SetDock(chapterHeading, Dock.Top);
+                if (detail.Chapters.Count > 1)
                 {
-                    Border chGlass = MakeCardBlock();
-                    chGlass.Padding = new Thickness(12, 12, 6, 10);
-                    chGlass.Margin = new Thickness(0);
-                    chGlass.Child = chScroll;
-                    root.Children.Add(chGlass);
+                    var reverse = UiTheme.MakeButton("倒序", false, false);
+                    StyleToolbarItem(reverse, false);
+                    DockPanel.SetDock(reverse, Dock.Right);
+                    bool descending = false;
+                    reverse.Click += delegate
+                    {
+                        descending = !descending;
+                        reverse.Content = descending ? "正序" : "倒序";
+                        var buttons = chWrap.Children.Cast<UIElement>().Reverse().ToArray();
+                        chWrap.Children.Clear();
+                        foreach (var button in buttons) chWrap.Children.Add(button);
+                        chScroll.ScrollToTop();
+                        GlassMotion.Reveal(chWrap, .994, descending ? 8 : -8);
+                    };
+                    chapterHeading.Children.Add(reverse);
                 }
-                else
-                {
-                    root.Children.Add(chScroll);
-                }
+                chapterHeading.Children.Add(new TextBlock { Text = string.Format("章节列表（{0}）", detail.Chapters.Count), FontSize = 15,
+                    FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
+                chapters.Children.Add(chapterHeading);
+                chapters.Children.Add(chScroll);
+                var chapterCard = MakeCardBlock();
+                chapterCard.Padding = new Thickness(14, 12, 8, 8);
+                chapterCard.Margin = new Thickness(0);
+                chapterCard.Child = chapters;
+                root.Children.Add(chapterCard);
                 detailLayer.Children.Add(root);
                 dlg.Content = detailLayer;
+                GlassMotion.Reveal(summaryCard, .965, 15);
+                GlassMotion.Reveal(actions, .95, 8, 24);
+                GlassMotion.Reveal(chapterCard, .982, 16, 48);
             }
             catch (Exception ex)
             {
+                if (!dlg.IsVisible) return;
                 status.Text = "加载详情失败：" + ex.Message.Split('\n')[0];
                 Button retry = UiTheme.MakeButton("重试", true, false);
                 retry.HorizontalAlignment = HorizontalAlignment.Left;
@@ -5849,15 +6078,23 @@ namespace KomaComic.Windows
             }
         }
 
-        private async void LoadDetailCoverAsync(string primaryUrl, string fallbackUrl, Dictionary<string, string> headers, Image img, Image backdropImg = null)
+        private async void LoadDetailCoverAsync(string primaryUrl, string fallbackUrl, Dictionary<string, string> headers,
+                                                Image img, Image backdropImg = null, string localId = null, TextBlock placeholder = null)
         {
-            string u = !string.IsNullOrEmpty(primaryUrl) ? primaryUrl : fallbackUrl;
-            BitmapImage bmp = await _services.LoadComicImageAsync(u, headers, 320);
-            if (bmp != null)
+            try
             {
+                string url = !string.IsNullOrEmpty(primaryUrl) ? primaryUrl : fallbackUrl;
+                if (localId == null && string.IsNullOrWhiteSpace(url)) return;
+                BitmapImage bmp = localId != null
+                    ? await _services.LoadLocalPageBitmapAsync(localId, 0, 320)
+                    : await _services.LoadComicImageAsync(url, headers, 320);
+                if (bmp == null) return;
                 img.Source = bmp;
+                if (placeholder != null) placeholder.Visibility = Visibility.Collapsed;
                 if (backdropImg != null) backdropImg.Source = bmp;
+                GlassMotion.Reveal(img, .94, 5);
             }
+            catch (Exception) { img.ToolTip = "封面暂不可用"; }
         }
 
         private bool IsFavorite(ComicCardModel card)
@@ -5894,6 +6131,7 @@ namespace KomaComic.Windows
             {
                 ToggleFavorite(card);
                 StyleFavoriteActionButton(favorite, IsFavorite(card));
+                GlassMotion.Pulse(favorite);
             };
             shelf.Click += delegate { OpenAddToCollectionDialog(card, owner); };
             actions.Children.Add(favorite);
@@ -6200,7 +6438,7 @@ namespace KomaComic.Windows
                 ShowToast("已更新书架");
                 dlg.Close();
             });
-            AddBrowseButton(actions, "取消", dlg.Close);
+            AddBrowseButton(actions, "取消", delegate { GlassMotion.Dismiss(dlg); });
             dlg.Content = body;
             dlg.ShowDialog();
         }
@@ -6534,7 +6772,7 @@ namespace KomaComic.Windows
             WrapPanel actions = new WrapPanel();
             var submit = UiTheme.MakeButton("提交 Issue", true, false);
             actions.Children.Add(submit);
-            var close = AddBrowseButton(actions, "关闭", dialog.Close);
+            var close = AddBrowseButton(actions, "关闭", delegate { GlassMotion.Dismiss(dialog); });
             bool sending = false;
             dialog.Closing += delegate (object sender, System.ComponentModel.CancelEventArgs args)
             {
@@ -6605,29 +6843,44 @@ namespace KomaComic.Windows
             Grid.SetRow(sv, 1);
             StackPanel stack = new StackPanel();
 
+            _settingsGroups = stack;
+
             // Theme Card
             Border themeCard = MakeCardBlock();
             StackPanel tc = new StackPanel();
             tc.Children.Add(new TextBlock { Text = "外观主题", FontSize = 15, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 12) });
-            StackPanel themeRow = new StackPanel { Orientation = Orientation.Horizontal };
-            Button bDark = UiTheme.MakeButton("深色模式", _services.ThemeMode == "dark", false);
-            Button bLight = UiTheme.MakeButton("浅色模式", _services.ThemeMode == "light", false);
-            Button bSys = UiTheme.MakeButton("跟随系统", _services.ThemeMode == "system", false);
-            bDark.Margin = new Thickness(0, 0, 8, 0);
-            bLight.Margin = new Thickness(0, 0, 8, 0);
-            bDark.Click += delegate (object s, RoutedEventArgs e) { SwitchTheme("dark"); bDark.Style = UiTheme.BuildPillButtonStyle(true, false); bLight.Style = UiTheme.BuildPillButtonStyle(false, false); bSys.Style = UiTheme.BuildPillButtonStyle(false, false); };
-            bLight.Click += delegate (object s, RoutedEventArgs e) { SwitchTheme("light"); bDark.Style = UiTheme.BuildPillButtonStyle(false, false); bLight.Style = UiTheme.BuildPillButtonStyle(true, false); bSys.Style = UiTheme.BuildPillButtonStyle(false, false); };
-            bSys.Click += delegate (object s, RoutedEventArgs e) { SwitchTheme("system"); bDark.Style = UiTheme.BuildPillButtonStyle(false, false); bLight.Style = UiTheme.BuildPillButtonStyle(false, false); bSys.Style = UiTheme.BuildPillButtonStyle(true, false); };
-            themeRow.Children.Add(bDark);
-            themeRow.Children.Add(bLight);
-            themeRow.Children.Add(bSys);
-            tc.Children.Add(themeRow);
+            string[] themes = { "dark", "light", "system" };
+            tc.Children.Add(GlassMotion.Segments("外观主题", new[] { "深色模式", "浅色模式", "跟随系统" },
+                Array.IndexOf(themes, _services.ThemeMode), delegate(int i) { SwitchTheme(themes[i]); }, 356));
             WrapPanel materials = new WrapPanel { Margin = new Thickness(0, 12, 0, 0) };
-            CheckBox glass = new CheckBox { Content = "液态玻璃", IsChecked = _services.GlassMaterial, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 14, 4) };
-            glass.SetResourceReference(Control.ForegroundProperty, "Brush.Text");
+            CheckBox glass = UiTheme.MakeToggle(_services.GlassMaterial);
+            System.Windows.Automation.AutomationProperties.SetName(glass, "液态玻璃");
+            glass.Margin = new Thickness(0, 0, 18, 4);
+            glass.VerticalAlignment = VerticalAlignment.Center;
+            var glassLabel = new Label { Target = glass, Content = "液态玻璃", FontSize = 13.5,
+                VerticalAlignment = VerticalAlignment.Center, Padding = new Thickness(0, 0, 10, 4), Cursor = Cursors.Hand };
+            glassLabel.SetResourceReference(Control.ForegroundProperty, "Brush.Text");
+            glassLabel.MouseLeftButtonUp += delegate {
+                glass.IsChecked = glass.IsChecked != true;
+                glass.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            };
+            materials.Children.Add(glassLabel);
+            var appearance = new WrapPanel { Margin = new Thickness(0, 7, 0, 0),
+                Visibility = _services.GlassMaterial ? Visibility.Visible : Visibility.Collapsed };
+            var caption = new TextBlock { Text = "玻璃外观", VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 14, 0), FontSize = 13.5 };
+            caption.SetResourceReference(TextBlock.ForegroundProperty, "Brush.Text");
+            appearance.Children.Add(caption);
+            appearance.Children.Add(GlassMotion.Segments("玻璃外观", new[] { "标准", "通透", "降低透明度" },
+                _services.GlassAppearance, delegate(int i) {
+                    _services.GlassAppearance = i;
+                    _services.SaveState();
+                    ApplyLibraryMaterial();
+                }, 318));
             glass.Click += delegate
             {
                 _services.GlassMaterial = glass.IsChecked == true;
+                appearance.Visibility = _services.GlassMaterial ? Visibility.Visible : Visibility.Collapsed;
                 _services.SaveState();
                 ApplyLibraryMaterial();
                 RenderCollectionsView();
@@ -6637,6 +6890,26 @@ namespace KomaComic.Windows
             AddBrowseButton(materials, "选择背景壁纸", ChooseWallpaper);
             AddBrowseButton(materials, "关闭壁纸", delegate { _services.WallpaperEnabled = false; _services.SaveState(); ApplyLibraryMaterial(); });
             tc.Children.Add(materials);
+            tc.Children.Add(appearance);
+#if GLASS_PREVIEW
+            // Optional in-process inspection on desktops with reduced motion. Never persisted.
+            _previewGlassMotion = new CheckBox {
+                Content = "试用按压和融合动效（仅本次运行）",
+                ToolTip = "系统已关闭动画。勾选后仅预览玻璃交互，退出即恢复。",
+                Margin = new Thickness(0, 12, 0, 0), VerticalContentAlignment = VerticalAlignment.Center,
+                IsChecked = false, Cursor = Cursors.Hand
+            };
+            _previewGlassMotion.SetResourceReference(Control.ForegroundProperty, "Brush.Text");
+            RoutedEventHandler trial = delegate {
+                UiTheme.TryGlassMotion = _previewGlassMotion.IsChecked == true && UiTheme.CanSample;
+                if (_arrangeHeader != null) _arrangeHeader();
+                LiquidGlassRegistry.RefreshAll(UiTheme.IsDarkActive, _services.GlassMaterial);
+            };
+            _previewGlassMotion.Checked += trial;
+            _previewGlassMotion.Unchecked += trial;
+            tc.Children.Add(_previewGlassMotion);
+            RefreshMotionTrial();
+#endif
             themeCard.Child = tc;
             stack.Children.Add(themeCard);
 
@@ -6646,37 +6919,27 @@ namespace KomaComic.Windows
             rdc.Children.Add(new TextBlock { Text = "默认阅读偏好", FontSize = 15, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 12) });
 
             DockPanel rowMode = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
-            StackPanel modeBtns = new StackPanel { Orientation = Orientation.Horizontal };
+            string[] modeOptions = { "ltr", "rtl", "scroll" };
+            var modeBtns = GlassMotion.Segments("默认翻页模式", new[] { "普通 (L→R)", "日漫 (R→L)", "滚动条漫" },
+                Array.IndexOf(modeOptions, _services.ReaderDefaults.Mode), delegate(int i)
+                {
+                    _services.ReaderDefaults.Mode = modeOptions[i];
+                    _services.SaveState();
+                }, 356);
             DockPanel.SetDock(modeBtns, Dock.Right);
-            Button bmLtr = UiTheme.MakeButton("普通 (L→R)", _services.ReaderDefaults.Mode == "ltr", false);
-            Button bmRtl = UiTheme.MakeButton("日漫 (R→L)", _services.ReaderDefaults.Mode == "rtl", false);
-            Button bmScr = UiTheme.MakeButton("滚动条漫", _services.ReaderDefaults.Mode == "scroll", false);
-            bmLtr.Margin = new Thickness(0, 0, 6, 0);
-            bmRtl.Margin = new Thickness(0, 0, 6, 0);
-            bmLtr.Click += delegate (object s, RoutedEventArgs e) { _services.ReaderDefaults.Mode = "ltr"; _services.SaveState(); bmLtr.Style = UiTheme.BuildPillButtonStyle(true, false); bmRtl.Style = UiTheme.BuildPillButtonStyle(false, false); bmScr.Style = UiTheme.BuildPillButtonStyle(false, false); };
-            bmRtl.Click += delegate (object s, RoutedEventArgs e) { _services.ReaderDefaults.Mode = "rtl"; _services.SaveState(); bmLtr.Style = UiTheme.BuildPillButtonStyle(false, false); bmRtl.Style = UiTheme.BuildPillButtonStyle(true, false); bmScr.Style = UiTheme.BuildPillButtonStyle(false, false); };
-            bmScr.Click += delegate (object s, RoutedEventArgs e) { _services.ReaderDefaults.Mode = "scroll"; _services.SaveState(); bmLtr.Style = UiTheme.BuildPillButtonStyle(false, false); bmRtl.Style = UiTheme.BuildPillButtonStyle(false, false); bmScr.Style = UiTheme.BuildPillButtonStyle(true, false); };
-            modeBtns.Children.Add(bmLtr);
-            modeBtns.Children.Add(bmRtl);
-            modeBtns.Children.Add(bmScr);
             rowMode.Children.Add(modeBtns);
             rowMode.Children.Add(new TextBlock { Text = "默认翻页模式", VerticalAlignment = VerticalAlignment.Center, FontSize = 13.5 });
             rdc.Children.Add(rowMode);
 
             DockPanel rowSp = new DockPanel();
-            StackPanel spBtns = new StackPanel { Orientation = Orientation.Horizontal };
+            string[] spreadOptions = { "single", "double", "split" };
+            var spBtns = GlassMotion.Segments("宽屏单双页布局", new[] { "单页", "双页合并", "双页分割" },
+                Array.IndexOf(spreadOptions, _services.ReaderDefaults.Spread), delegate(int i)
+                {
+                    _services.ReaderDefaults.Spread = spreadOptions[i];
+                    _services.SaveState();
+                }, 356);
             DockPanel.SetDock(spBtns, Dock.Right);
-            Button bsSin = UiTheme.MakeButton("单页", _services.ReaderDefaults.Spread == "single", false);
-            Button bsDbl = UiTheme.MakeButton("双页合并", _services.ReaderDefaults.Spread == "double", false);
-            Button bsSpl = UiTheme.MakeButton("双页分割", _services.ReaderDefaults.Spread == "split", false);
-            bsSin.Margin = new Thickness(0, 0, 6, 0);
-            bsDbl.Margin = new Thickness(0, 0, 6, 0);
-            bsSin.Click += delegate (object s, RoutedEventArgs e) { _services.ReaderDefaults.Spread = "single"; _services.SaveState(); bsSin.Style = UiTheme.BuildPillButtonStyle(true, false); bsDbl.Style = UiTheme.BuildPillButtonStyle(false, false); bsSpl.Style = UiTheme.BuildPillButtonStyle(false, false); };
-            bsDbl.Click += delegate (object s, RoutedEventArgs e) { _services.ReaderDefaults.Spread = "double"; _services.SaveState(); bsSin.Style = UiTheme.BuildPillButtonStyle(false, false); bsDbl.Style = UiTheme.BuildPillButtonStyle(true, false); bsSpl.Style = UiTheme.BuildPillButtonStyle(false, false); };
-            bsSpl.Click += delegate (object s, RoutedEventArgs e) { _services.ReaderDefaults.Spread = "split"; _services.SaveState(); bsSin.Style = UiTheme.BuildPillButtonStyle(false, false); bsDbl.Style = UiTheme.BuildPillButtonStyle(false, false); bsSpl.Style = UiTheme.BuildPillButtonStyle(true, false); };
-            spBtns.Children.Add(bsSin);
-            spBtns.Children.Add(bsDbl);
-            spBtns.Children.Add(bsSpl);
             rowSp.Children.Add(spBtns);
             rowSp.Children.Add(new TextBlock { Text = "宽屏单双页布局", VerticalAlignment = VerticalAlignment.Center, FontSize = 13.5 });
             rdc.Children.Add(rowSp);
@@ -6735,6 +6998,15 @@ namespace KomaComic.Windows
             sysCard.Child = sc;
             stack.Children.Add(sysCard);
 
+            var heading = (TextBlock)header.Children[0];
+            var headingScale = new ScaleTransform();
+            heading.RenderTransform = headingScale;
+            heading.RenderTransformOrigin = new Point(0, .5);
+            sv.ScrollChanged += delegate
+            {
+                double progress = GlassMotion.Moving ? Math.Min(1, sv.VerticalOffset / 64) : 0;
+                headingScale.ScaleX = headingScale.ScaleY = 1 - .18 * progress;
+            };
             sv.Content = stack;
             g.Children.Add(sv);
             return g;
@@ -7110,7 +7382,11 @@ namespace KomaComic.Windows
 
         private void ApplyLibraryMaterial()
         {
+            UiTheme.GlassAppearance = _services.GlassAppearance;
             UiTheme.ApplyTheme(Application.Current, _services.ThemeMode, _services.GlassMaterial);
+#if GLASS_PREVIEW
+            RefreshMotionTrial();
+#endif
             IntPtr hwnd = new WindowInteropHelper(this).Handle;
             if (hwnd != IntPtr.Zero) NativeMethods.ApplyDarkTitleBar(hwnd, UiTheme.IsDarkActive);
             bool hasCustomWall = _services.WallpaperEnabled && File.Exists(_services.WallpaperPath);
@@ -7155,6 +7431,7 @@ namespace KomaComic.Windows
                     catch (Exception ex) { ShowToast("无法读取壁纸：" + ex.Message); }
                 }
             }
+            if (_arrangeHeader != null) _arrangeHeader();
             LiquidGlassRegistry.RefreshAll(UiTheme.IsDarkActive, _services.GlassMaterial);
         }
 
@@ -7249,7 +7526,7 @@ namespace KomaComic.Windows
                     }
                 };
                 authActions.Children.Add(loginButton);
-                AddBrowseButton(authActions, "取消", auth.Close);
+                AddBrowseButton(authActions, "取消", delegate { GlassMotion.Dismiss(auth); });
                 authFields.Children.Add(authActions);
                 auth.Content = authFields;
                 auth.ShowDialog();
@@ -7395,7 +7672,7 @@ namespace KomaComic.Windows
                 }
                 finally { testButton.IsEnabled = true; }
             };
-            AddBrowseButton(actions, "取消", dialog.Close);
+            AddBrowseButton(actions, "取消", delegate { GlassMotion.Dismiss(dialog); });
             fields.Children.Add(actions);
             dialog.Content = new ScrollViewer { Content = fields, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
             dialog.ShowDialog();
@@ -7421,7 +7698,7 @@ namespace KomaComic.Windows
             string selected = null;
             Action accept = delegate { selected = list.SelectedItem as string; if (selected != null) picker.Close(); };
             AddBrowseButton(footer, "选择", accept);
-            AddBrowseButton(footer, "取消", picker.Close);
+            AddBrowseButton(footer, "取消", delegate { GlassMotion.Dismiss(picker); });
             filter.TextChanged += delegate { list.ItemsSource = models.Where(id => id.IndexOf(filter.Text.Trim(), StringComparison.OrdinalIgnoreCase) >= 0).ToArray(); };
             list.MouseDoubleClick += delegate { accept(); };
             picker.Content = content;
@@ -7646,9 +7923,9 @@ namespace KomaComic.Windows
 
             // Top Chrome Bar (slides down smoothly)
             _readerTopTranslate = new TranslateTransform(0, -68);
-            _readerTopBar = new LiquidGlassSurface(_readerViewport, LiquidGlassPreset.ReaderCapsule, 27, true, false)
+            _readerTopBar = new LiquidGlassSurface(_readerViewport, LiquidGlassPreset.ReaderCapsule, 28, true, false)
             {
-                Height = 54, MaxWidth = 780,
+                Height = 56, MaxWidth = 572,
                 Margin = new Thickness(18, 12, 18, 0),
                 VerticalAlignment = VerticalAlignment.Top,
                 ContentPadding = new Thickness(9, 0, 9, 0),
@@ -7672,7 +7949,7 @@ namespace KomaComic.Windows
             topRight.Children.Add(btnFull);
             topDock.Children.Add(topRight);
 
-            StackPanel topLeft = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var topLeft = new DockPanel { VerticalAlignment = VerticalAlignment.Center };
             Button btnBack = new Button
             {
                 Content = "←",
@@ -7693,6 +7970,7 @@ namespace KomaComic.Windows
             _readerChapterText = new TextBlock { Foreground = new SolidColorBrush(Color.FromRgb(176, 190, 212)), FontSize = 12 };
             titleStack.Children.Add(_readerTitleText);
             titleStack.Children.Add(_readerChapterText);
+            DockPanel.SetDock(btnBack, Dock.Left);
             topLeft.Children.Add(btnBack);
             topLeft.Children.Add(titleStack);
             topDock.Children.Add(topLeft);
@@ -7701,12 +7979,28 @@ namespace KomaComic.Windows
             btnFull.Content = "\uE740";
             btnFull.FontFamily = new FontFamily("Segoe MDL2 Assets");
             _readerChapterText.Foreground = new SolidColorBrush(Color.FromRgb(230, 236, 246));
+            _readerTitleText.TextTrimming = _readerChapterText.TextTrimming = TextTrimming.CharacterEllipsis;
+            _readerTitleText.TextAlignment = _readerChapterText.TextAlignment = TextAlignment.Center;
+            titleStack.Margin = new Thickness(8, 0, 8, 0);
+            btnBack.Content = "\uE72B";
+            btnBack.FontFamily = new FontFamily("Segoe MDL2 Assets");
+            btnBack.ClearValue(Control.FocusVisualStyleProperty);
+            System.Windows.Automation.AutomationProperties.SetName(btnBack, "返回");
             _readerTopBar.Child = topDock;
+            _readerTopBar.PageLight = ReadBarLight;
+            _readerTopBar.SetGroupInk = delegate(bool light) {
+                Brush ink = light ? Brushes.White : new SolidColorBrush(Color.FromRgb(20, 25, 35));
+                btnBack.Foreground = btnFull.Foreground = _readerTitleText.Foreground = _readerChapterText.Foreground = ink;
+                if (UiTheme.IsGlassActive) {
+                    _btnSpreadPairShift.Foreground = ink;
+                    _btnSpreadPairShift.Background = Brushes.Transparent;
+                }
+            };
             overlay.Children.Add(_readerTopBar);
 
             // Floating Liquid Glass Capsule Bottom Menu (slides smoothly from bottom)
             _readerBottomTranslate = new TranslateTransform(0, 96);
-            _readerBottomCapsule = new LiquidGlassSurface(_readerViewport, LiquidGlassPreset.ReaderCapsule, 28, true, false)
+            _readerBottomCapsule = new LiquidGlassSurface(_readerViewport, LiquidGlassPreset.ReaderCapsule, 32, true, false)
             {
                 Width = 600,
                 VerticalAlignment = VerticalAlignment.Bottom,
@@ -7734,12 +8028,15 @@ namespace KomaComic.Windows
             _readerSeekSlider = new Slider
             {
                 Minimum = 1, Maximum = 1, Value = 1,
+                Background = new SolidColorBrush(Color.FromArgb(84, 255, 255, 255)),
                 IsSnapToTickEnabled = true, TickFrequency = 1,
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(12, 0, 12, 0),
                 FocusVisualStyle = null,
                 Template = UiTheme.CreateGlassSliderTemplate()
             };
+            _readerSeekSlider.ClearValue(Control.FocusVisualStyleProperty);
+            System.Windows.Automation.AutomationProperties.SetName(_readerSeekSlider, "阅读进度");
             _readerSeekSlider.ValueChanged += delegate (object s, RoutedPropertyChangedEventArgs<double> e)
             {
                 if (_settingSeekSlider || _readerPages.Count == 0) return;
@@ -7797,10 +8094,25 @@ namespace KomaComic.Windows
             actGrid.Children.Add(_readerFavButton);
             actGrid.Children.Add(bDir);
             actGrid.Children.Add(_readerTranslationButton);
+            foreach (var command in new[] { bSet, _readerFavButton, bDir, _readerTranslationButton, btnPrevCh, btnNextCh })
+            {
+                command.ClearValue(Control.FocusVisualStyleProperty);
+                command.MinHeight = 32;
+                GlassMotion.Press(command);
+            }
             capStack.Children.Add(actGrid);
 
             hudLayers.Children.Add(capStack);
             _readerBottomCapsule.Child = hudLayers;
+            _readerBottomCapsule.PageLight = ReadBarLight;
+            _readerBottomCapsule.SetGroupInk = delegate(bool light) {
+                Brush ink = light ? Brushes.White : new SolidColorBrush(Color.FromRgb(20, 25, 35));
+                btnPrevCh.Foreground = btnNextCh.Foreground = _readerSeekText.Foreground = ink;
+                bSet.Foreground = bDir.Foreground = _readerTranslationButton.Foreground = ink;
+                _readerSeekSlider.Background = new SolidColorBrush(light
+                    ? Color.FromArgb(84, 255, 255, 255) : Color.FromArgb(68, 32, 41, 54));
+                SyncReaderFavoriteButton();
+            };
             overlay.Children.Add(_readerBottomCapsule);
 
             // Frosted Liquid Glass Right Settings Drawer
@@ -7837,11 +8149,12 @@ namespace KomaComic.Windows
         private void SyncReaderFavoriteButton()
         {
             if (_readerFavButton == null) return;
-            bool fav = IsFavorite(_readerComic);
+            bool fav = _readerComic != null && IsFavorite(_readerComic);
+            bool pale = _readerBottomCapsule != null && !_readerBottomCapsule.IsDarkPlate;
             if (fav)
             {
                 _readerFavButton.Content = "★ 已收藏";
-                _readerFavButton.Foreground = new SolidColorBrush(Color.FromRgb(255, 212, 102));
+                _readerFavButton.Foreground = new SolidColorBrush(pale ? Color.FromRgb(99, 51, 0) : Color.FromRgb(255, 226, 162));
                 _readerFavButton.Background = new SolidColorBrush(Color.FromArgb(58, 245, 158, 11));
                 _readerFavButton.BorderBrush = new SolidColorBrush(Color.FromArgb(165, 251, 191, 36));
                 _readerFavButton.BorderThickness = new Thickness(1);
@@ -7849,7 +8162,7 @@ namespace KomaComic.Windows
             else
             {
                 _readerFavButton.Content = "☆ 收藏";
-                _readerFavButton.Foreground = new SolidColorBrush(Color.FromRgb(220, 228, 242));
+                _readerFavButton.Foreground = pale ? new SolidColorBrush(Color.FromRgb(20, 25, 35)) : Brushes.White;
                 _readerFavButton.Background = Brushes.Transparent;
                 _readerFavButton.BorderBrush = Brushes.Transparent;
                 _readerFavButton.BorderThickness = new Thickness(0);
@@ -7858,7 +8171,7 @@ namespace KomaComic.Windows
 
         private LiquidGlassSurface BuildReaderSettingsDrawer()
         {
-            LiquidGlassSurface drawer = new LiquidGlassSurface(_readerViewport, LiquidGlassPreset.ReaderDrawer, 22, true, false)
+            LiquidGlassSurface drawer = new LiquidGlassSurface(_readerViewport, LiquidGlassPreset.ReaderDrawer, 28, true, false)
             {
                 Width = 356,
                 HorizontalAlignment = HorizontalAlignment.Right,
@@ -7889,7 +8202,7 @@ namespace KomaComic.Windows
             brTop.Children.Add(_drawerBrightnessText);
             brTop.Children.Add(new TextBlock { Text = "亮度", Foreground = new SolidColorBrush(Color.FromRgb(180, 192, 212)), FontSize = 13 });
             c1s.Children.Add(brTop);
-            _drawerBrightnessSlider = new Slider { Minimum = 35, Maximum = 115, Value = 100, FocusVisualStyle = null, Template = UiTheme.CreateGlassSliderTemplate() };
+            _drawerBrightnessSlider = new Slider { Minimum = 35, Maximum = 115, Value = 100, Background = new SolidColorBrush(Color.FromArgb(62, 255, 255, 255)), Template = UiTheme.CreateGlassSliderTemplate() };
             _drawerBrightnessSlider.ValueChanged += delegate (object s, RoutedPropertyChangedEventArgs<double> e)
             {
                 if (_readerOpen) UpdateActiveReaderProfile(delegate (ReaderPrefModel p) { p.Brightness = (int)_drawerBrightnessSlider.Value; });
@@ -8122,7 +8435,7 @@ namespace KomaComic.Windows
             {
                 Content = text,
                 ToolTip = tip,
-                Foreground = new SolidColorBrush(Color.FromRgb(220, 228, 242)),
+                Foreground = new SolidColorBrush(Color.FromRgb(244, 247, 251)),
                 Background = Brushes.Transparent,
                 BorderThickness = new Thickness(0),
                 FontSize = 13.5,
@@ -8548,6 +8861,7 @@ namespace KomaComic.Windows
         private void SyncReaderChromeVisibility(bool animate = true)
         {
             int gen = ++_chromeAnimGen;
+            SyncPageBadge();
             bool smooth = animate && SystemParameters.ClientAreaAnimation;
             if (smooth)
             {
@@ -8613,9 +8927,26 @@ namespace KomaComic.Windows
             }
         }
 
+        private bool _drawerRequested;
+
+        private void SyncPageBadge()
+        {
+            bool duplicate = UiTheme.IsGlassActive && (_chromeVisible || _drawerRequested);
+            _readerPageBadge.Visibility = !duplicate && GetActiveReaderProfile().ShowPageNumber
+                ? Visibility.Visible : Visibility.Collapsed;
+        }
+
         private void SetReaderDrawerVisible(bool visible, bool animate = true)
         {
             int gen = ++_drawerAnimGen;
+            _drawerRequested = visible;
+            if (UiTheme.IsGlassActive && visible && _chromeVisible) {
+                _chromeVisible = false;
+                SyncReaderChromeVisibility(animate);
+            }
+            SyncPageBadge();
+            if (UiTheme.IsGlassActive) _readerTranslationBall.Visibility =
+                _readerTranslationEnabled && !visible ? Visibility.Visible : Visibility.Collapsed;
             bool smooth = animate && SystemParameters.ClientAreaAnimation;
             if (smooth) _readerDrawer.TrackTransition(260);
             if (visible)
@@ -8664,8 +8995,7 @@ namespace KomaComic.Windows
             _drawerBrightnessSlider.Value = prof.Brightness;
             _drawerBrightnessText.Text = prof.Brightness + "%";
             _readerBrightnessScrim.Opacity = Math.Max(0.0, Math.Min(0.68, (100 - prof.Brightness) / 100.0));
-            _readerPageBadge.RefreshInk();
-            _readerTranslationBall.RefreshInk();
+            RefreshReaderInk();
 
             StyleDrawerOpt(_btnModeLtr, prof.Mode == "ltr");
             StyleDrawerOpt(_btnModeRtl, prof.Mode == "rtl");
@@ -8705,9 +9035,10 @@ namespace KomaComic.Windows
 
             bool paged = prof.Mode != "scroll";
             _btnSpreadPairShift.Content = _spreadShift == 1 ? "跨页偏移 · 首页单页" : "跨页偏移 · 默认双页";
-            StyleTopTogglePill(_btnSpreadPairShift, _spreadShift == 1);
+            if (UiTheme.IsGlassActive) _readerTopBar.SetGroupInk(_readerTopBar.IsDarkPlate);
+            else StyleTopTogglePill(_btnSpreadPairShift, _spreadShift == 1);
             _btnSpreadPairShift.Visibility = (paged && prof.Spread == "double") ? Visibility.Visible : Visibility.Collapsed;
-            _readerPageBadge.Visibility = prof.ShowPageNumber ? Visibility.Visible : Visibility.Collapsed;
+            SyncPageBadge();
             SyncReaderFavoriteButton();
         }
 
@@ -9226,7 +9557,8 @@ namespace KomaComic.Windows
             _readerTranslationEpoch++;
             _readerTranslationButton.Content = _readerTranslationEnabled ? "文 原文" : "译 翻译";
             _readerTranslationStatus.Visibility = _readerTranslationEnabled ? Visibility.Visible : Visibility.Collapsed;
-            _readerTranslationBall.Visibility = _readerTranslationStatus.Visibility;
+            _readerTranslationBall.Visibility = UiTheme.IsGlassActive && _drawerRequested
+                ? Visibility.Collapsed : _readerTranslationStatus.Visibility;
             _readerTranslationStatus.Text = model.AcceptsPageImage ? "等待页面…" : "点击译球输入原文";
             if (_readerTranslationEnabled && model.AcceptsPageImage) QueueVisibleTranslation();
             else if (_readerTranslationEnabled) OpenTextTranslation();
@@ -9514,6 +9846,7 @@ namespace KomaComic.Windows
                 FontFamily = FontFamily,
                 Icon = Icon
             };
+            GlassMotion.InstallDialog(dlg);
             TextOptions.SetTextFormattingMode(dlg, TextFormattingMode.Ideal);
             TextOptions.SetTextRenderingMode(dlg, TextRenderingMode.ClearType);
             dlg.SetResourceReference(Control.BackgroundProperty, "Brush.Bg");
@@ -9542,7 +9875,7 @@ namespace KomaComic.Windows
             Button bCancel = UiTheme.MakeButton("取消", false, false);
             Button bOk = UiTheme.MakeButton("确定", true, false);
             bOk.Margin = new Thickness(8, 0, 0, 0);
-            bCancel.Click += delegate (object s, RoutedEventArgs e) { dlg.Close(); };
+            bCancel.Click += delegate (object s, RoutedEventArgs e) { GlassMotion.Dismiss(dlg); };
             bOk.Click += delegate (object s, RoutedEventArgs e) { result = tb.Text; dlg.Close(); };
             btns.Children.Add(bCancel);
             btns.Children.Add(bOk);

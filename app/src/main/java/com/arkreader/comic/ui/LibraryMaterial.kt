@@ -164,6 +164,8 @@ internal fun Chip.applyGlassChip() {
         )
         setTextColor(ColorStateList(arrayOf(checked, intArrayOf()), intArrayOf(
             if (dark) 0xFFB9DBFF.toInt() else 0xFF093F91.toInt(), context.getColor(R.color.text_primary))))
+        shapeAppearanceModel = shapeAppearanceModel.toBuilder()
+            .setAllCornerSizes(20f * resources.displayMetrics.density).build()
         chipStrokeWidth = 0f
     } else {
         chipBackgroundColor = ColorStateList(
@@ -224,22 +226,73 @@ internal fun applyFloatingDock(capsule: View, settings: View?, backdrop: View? =
 }
 
 internal fun applyMainGlassChrome(
-    backdrop: View,
+    backdrop: GlassScene,
     searchPill: View?,
     browseBar: View?,
     bottomNav: View?,
-    tools: View
+    tools: View,
+    header: View
 ) {
     val enabled = ArkReaderApp.instance.prefs.glassMaterial
     val density = backdrop.resources.displayMetrics.density
     val dark = backdrop.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
     bottomNav?.clipToOutline = true
     if (enabled) {
-        searchPill?.applyLiquidGlass(backdrop, LiquidGlassPreset.FROSTED_BAR, 24f, elevationDp = 4f)
-        browseBar?.applyLiquidGlass(backdrop, LiquidGlassPreset.FROSTED_BAR, 20f, elevationDp = 4f)
+        searchPill?.findViewById<android.widget.EditText>(R.id.etSearch)?.setHintTextColor(
+            if (dark) 0xFFE0E5ED.toInt() else 0xFF353D4C.toInt())
+        // Share just the material. The editable field, icon focus and click targets stay native.
+        if (Build.VERSION.SDK_INT >= 33 && searchPill != null) {
+            searchPill.detachLiquidGlass()
+            tools.detachLiquidGlass()
+            searchPill.background = null
+            tools.background = null
+            header.applyLiquidGlass(backdrop, LiquidGlassPreset.FROSTED_BAR, 24f, elevationDp = 4f)
+                .joinToolbar(searchPill, tools)
+        } else {
+            searchPill?.applyLiquidGlass(backdrop, LiquidGlassPreset.FROSTED_BAR, 24f, elevationDp = 4f)
+            tools.applyLiquidGlass(backdrop, LiquidGlassPreset.SUBTLE_PILL, 24f, elevationDp = 4f)
+        }
+        browseBar?.apply {
+            // Filter controls shrink to their contents. A plain section heading never owns a lens.
+            background = null
+            elevation = 0f
+            setPadding(0, 0, 0, 0)
+            val row = findViewById<View>(R.id.chipScroll)
+            row.layoutParams = row.layoutParams.apply { width = android.view.ViewGroup.LayoutParams.WRAP_CONTENT }
+            row.setPadding(context.px(6), 0, context.px(6), 0)
+            row.minimumHeight = context.px(48)
+            row.clipToOutline = true
+            row.isHorizontalFadingEdgeEnabled = true
+            row.setFadingEdgeLength(context.px(18))
+            (row.parent as android.view.ViewGroup).let { host ->
+                val lp = host.layoutParams as android.view.ViewGroup.MarginLayoutParams
+                lp.marginEnd = context.px(8)
+                host.layoutParams = lp
+                host.clipChildren = false
+            }
+            row.applyLiquidGlass(backdrop, LiquidGlassPreset.FROSTED_BAR, 26f, elevationDp = 3f)
+            val title = findViewById<android.widget.TextView>(R.id.tvSectionTitle)
+            title.textSize = 22f
+            title.setPadding(context.px(2), 0, 0, 0)
+            if (ArkReaderApp.instance.prefs.wallpaperEnabled || !backdrop.sampling) {
+                title.layoutParams = title.layoutParams.apply { width = android.view.ViewGroup.LayoutParams.WRAP_CONTENT }
+                title.setPadding(context.px(12), context.px(5), context.px(12), context.px(5))
+                title.background = GradientDrawable().apply {
+                    cornerRadius = context.px(14).toFloat()
+                    setColor(context.getColor(R.color.surface_bg))
+                }
+            }
+            backdrop.sectionHeading = title
+            val more = findViewById<android.widget.ImageButton>(R.id.btnMore)
+            more.layoutParams = more.layoutParams.apply { width = context.px(48); height = width }
+            more.setImageResource(R.drawable.ic_glass_more)
+            more.applyLiquidGlass(backdrop, LiquidGlassPreset.SUBTLE_PILL, 24f, elevationDp = 3f)
+        }
         bottomNav?.applyLiquidGlass(backdrop, LiquidGlassPreset.FLOATING_DOCK, 50f, elevationDp = 7f)
-        tools.applyLiquidGlass(backdrop, LiquidGlassPreset.SUBTLE_PILL, 24f, elevationDp = 4f)
     } else {
+        header.detachLiquidGlass()
+        header.background = null
+        header.elevation = 0f
         tools.applyGlassPanelSurface(24f)
         searchPill?.apply {
             detachLiquidGlass()
@@ -269,25 +322,18 @@ internal fun applyMainGlassChrome(
 
 internal fun com.google.android.material.navigation.NavigationBarView.applyNavigationInk(inactive: Boolean = false) {
     val dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-    val active = if (dark) 0xFFB1D8FF.toInt() else 0xFF063D91.toInt()
+    val active = if (dark) 0xFFC2E2FF.toInt() else 0xFF003985.toInt()
     val ink = context.getColor(R.color.text_primary)
     val states = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
         intArrayOf(if (inactive) ink else active, ink))
     setItemActiveIndicatorEnabled(false)
     itemIconTintList = states
     itemTextColor = states
-    val density = resources.displayMetrics.density
-    val inset = (5f * density).toInt()
-    itemBackground = StateListDrawable().apply {
-        val activePlate = GradientDrawable().apply {
-            cornerRadius = 40f * density
-            setColor(if (inactive) Color.TRANSPARENT else if (dark) 0x386BBAFF else 0x1E2375F0)
-        }
-        addState(intArrayOf(android.R.attr.state_checked), android.graphics.drawable.InsetDrawable(activePlate, inset))
-        addState(intArrayOf(), android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
-        if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
-            setEnterFadeDuration(150)
-            setExitFadeDuration(110)
-        }
-    }
+    (background as? LiquidGlassDrawable)?.highlightSelection = !inactive
+    // The native menu remains responsible for click, selection, focus and accessibility.
+    itemBackground = RippleDrawable(ColorStateList.valueOf(0x204A90E6), null, GradientDrawable().apply {
+        cornerRadius = 40f * resources.displayMetrics.density
+        setColor(Color.WHITE)
+    })
+    invalidate()
 }

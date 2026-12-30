@@ -49,7 +49,9 @@
 
 在设置中开启「液态玻璃」。Android 位于「外观与显示」，Windows 位于「外观主题」。全新安装默认关闭，升级保留原设置。首页搜索栏和导航会随滚动内容变化，书名显示在封面下方。阅读器的页码和译球可根据页图明暗调整字色。自定义壁纸保持清晰。
 
-界面维护请参阅[设计约定](DESIGN.md)和[液态玻璃重构调研](docs/liquid-glass/README.md)，其中标明了当前实现和待验证方案。
+从 v1.6.2 起，可在「玻璃外观」里选「标准」「通透」或「降低透明度」。前两档根据背景调整材质，后一档使用稳定底色。Android 13 及以上与支持着色器的 Windows 设备上，开启动画后，下滚首页时搜索和快捷工具会逐渐合拢，向上滚动即可分开。阅读器上下栏分别根据页图明暗调整字色，展开工具时只显示一处页码。
+
+正式版跟随系统动画设置。独立预览版的书库不会自动合并进正式版。详见[动态效果对照](docs/liquid-glass/dynamics/README.md)、[材料与验收](docs/liquid-glass/redesign.md)和[设计约定](DESIGN.md)。
 
 - **API 直连**：Windows 和 Android 均可在「设置 → 漫画翻译」选择「API 直连」。填入 OpenAI 兼容的 API 地址和 Key，可从服务商获取模型列表或手动填写模型 ID。开启「发送漫画页图片」时，请选支持图片输入的模型，应用在本机覆盖排版。关闭图片输入后，通过阅读器输入原文进行文字翻译。思考强度默认由服务商决定，其他档位需模型支持。
 - **已有翻译服务**：选择「服务端默认」，填入 [manga-image-translator](https://github.com/zyddnys/manga-image-translator) 等服务的地址。支持用户模型参数的 [manga-translator-ui](https://github.com/hgmzhn/manga-translator-ui) 也可通过「自定义文本模型」或「自定义视觉模型」继续使用。
@@ -106,7 +108,7 @@ powershell -ExecutionPolicy Bypass -File windows/build-windows.ps1
 gradle assembleWindows
 ```
 输出目录：`build/windows/KomaComic-windows-x64/KomaComic.exe`  
-发布压缩包：`build/release/KomaComic-v1.6.1-windows-x64.zip`
+发布压缩包：`build/release/KomaComic-v1.6.2-windows-x64.zip`
 
 打包与运行目录分离。Windows 打包脚本会保留便携版的 `data`，并将其排除在发布包之外。长期使用请解压到 `build` 之外的独立目录，以便安全清理构建产物。
 

@@ -20,7 +20,6 @@ import android.view.WindowManager
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
-import android.widget.PopupMenu
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
@@ -54,7 +53,6 @@ import com.arkreader.comic.engine.MangaTranslation
 import com.arkreader.comic.engine.PageSlot
 import com.arkreader.comic.engine.PageSourceFactory
 import com.arkreader.comic.engine.SpreadSlotBuilder
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -136,7 +134,7 @@ class ComicReaderActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         setupEdgeToEdgeSystemBars()
-        updateBottomCapsuleWidth()
+        updateReaderOverlayWidths()
 
         comicId = intent.getLongExtra(EXTRA_COMIC_ID, 0L)
         chapterId = intent.getLongExtra(EXTRA_CHAPTER_ID, 0L)
@@ -202,20 +200,21 @@ class ComicReaderActivity : AppCompatActivity() {
         ViewCompat.requestApplyInsets(binding.readerRoot)
     }
 
-    private fun updateBottomCapsuleWidth() {
+    private fun updateReaderOverlayWidths() {
         val dm = resources.displayMetrics
-        val maxPx = (600 * dm.density).toInt()
-        val targetW = if (dm.widthPixels > maxPx + (32 * dm.density).toInt()) {
-            maxPx + (32 * dm.density).toInt()
-        } else {
-            ViewGroup.LayoutParams.MATCH_PARENT
+        fun centre(overlay: View, limit: Int, gravity: Int) {
+            val lp = overlay.layoutParams as FrameLayout.LayoutParams
+            val maxPx = px(limit)
+            val width = if (dm.widthPixels > maxPx) maxPx else ViewGroup.LayoutParams.MATCH_PARENT
+            if (lp.width != width || lp.gravity != (gravity or Gravity.CENTER_HORIZONTAL)) {
+                lp.width = width
+                lp.gravity = gravity or Gravity.CENTER_HORIZONTAL
+                overlay.layoutParams = lp
+            }
         }
-        val lp = binding.bottomOverlay.layoutParams as? FrameLayout.LayoutParams
-        if (lp != null && lp.width != targetW) {
-            lp.width = targetW
-            lp.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            binding.bottomOverlay.layoutParams = lp
-        }
+        val glass = binding.readerScene.enabledGlass
+        if (glass) centre(binding.topOverlay, 588, Gravity.TOP)
+        centre(binding.bottomOverlay, if (glass) 564 else 632, Gravity.BOTTOM)
         val drawerLp = binding.readerSettingsPanel.layoutParams as? FrameLayout.LayoutParams
         if (drawerLp != null) {
             val desiredDrawerW = (356 * dm.density).toInt().coerceAtMost(dm.widthPixels - (24 * dm.density).toInt())
@@ -245,7 +244,7 @@ class ComicReaderActivity : AppCompatActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        updateBottomCapsuleWidth()
+        updateReaderOverlayWidths()
         if (this::readerConfig.isInitialized && pageSource != null) {
             val rawPage = getCurrentRawPage()
             bitmapCache.evictAll()
@@ -257,7 +256,8 @@ class ComicReaderActivity : AppCompatActivity() {
 
     override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
         if (::binding.isInitialized && binding.readerScene.enabledGlass) {
-            glassTouch.dispatch(ev, binding.translationBall, binding.readerTopControls, binding.bottomCapsuleCard)
+            glassTouch.dispatch(ev, binding.readerSettingsPanel, binding.translationBall,
+                binding.readerTopControls, binding.bottomCapsuleCard)
         }
         return super.dispatchTouchEvent(ev)
     }
@@ -324,16 +324,48 @@ class ComicReaderActivity : AppCompatActivity() {
         }
     }
 
+    private var lightTransportInk = true
+
+    private fun setReaderInk(bar: ViewGroup, light: Boolean) {
+        val ink = if (light) Color.WHITE else 0xFF141923.toInt()
+        val accent = if (light) 0xFF97D8FF.toInt() else 0xFF00478D.toInt()
+        fun tint(view: View) {
+            when (view) {
+                is ViewGroup -> for (i in 0 until view.childCount) tint(view.getChildAt(i))
+                is ImageView -> view.setColorFilter(ink)
+                is TextView -> view.setTextColor(if (view === binding.tvTranslateIcon) accent else ink)
+                is SeekBar -> {
+                    view.progressTintList = android.content.res.ColorStateList.valueOf(accent)
+                    view.progressBackgroundTintList = android.content.res.ColorStateList.valueOf(
+                        if (light) 0x54FFFFFF else 0x40202935)
+                    view.thumbTintList = android.content.res.ColorStateList.valueOf(ink)
+                }
+            }
+        }
+        tint(bar)
+        if (bar === binding.bottomCapsuleCard) {
+            lightTransportInk = light
+            syncReaderFavoriteButton()
+        }
+    }
+
     private fun setupOverlayControls() {
         if (app.prefs.glassMaterial) {
+            // Only the material expands. Give it room outside the normal hit frames.
+            binding.readerRoot.clipChildren = false
+            binding.readerRoot.clipToPadding = false
+            listOf(binding.topOverlay, binding.bottomOverlay).forEach {
+                it.clipChildren = false
+                it.clipToPadding = false
+            }
             val readerBackdrop: () -> View? = { binding.readerScene }
             binding.bottomCapsuleCard.applyLiquidGlass(
                 backdropProvider = readerBackdrop,
                 preset = LiquidGlassPreset.READER_CAPSULE,
-                cornerRadiusDp = 28f,
+                cornerRadiusDp = 34f,
                 forceDark = true,
                 elevationDp = 8f
-            )
+            ).onInkChange = { setReaderInk(binding.bottomCapsuleCard, it) }
             binding.translationBall.applyLiquidGlass(
                 backdropProvider = readerBackdrop,
                 preset = LiquidGlassPreset.CLEAR_LENS,
@@ -342,10 +374,32 @@ class ComicReaderActivity : AppCompatActivity() {
                 elevationDp = 8f
             )
             binding.topOverlay.background = null
+            binding.tvReaderComicTitle.gravity = Gravity.CENTER
+            binding.tvReaderChapterTitle.gravity = Gravity.CENTER
+            binding.btnReaderMore.setImageResource(R.drawable.ic_glass_more)
+            binding.tvSeekLabel.setTextColor(0xFFF0F4FA.toInt())
+            binding.seekPage.progressTintList = android.content.res.ColorStateList.valueOf(0xFF74C4FF.toInt())
+            listOf(binding.btnReaderSettings, binding.btnReaderFavorite, binding.btnBookmark,
+                binding.btnChapterList, binding.btnTranslate).forEach { button ->
+                button.orientation = android.widget.LinearLayout.VERTICAL
+                button.minimumHeight = px(48)
+                button.layoutParams = button.layoutParams.apply { height = ViewGroup.LayoutParams.WRAP_CONTENT }
+                button.getChildAt(0).apply {
+                    layoutParams = layoutParams.apply { height = px(21); width = px(21) }
+                    if (this is TextView) gravity = Gravity.CENTER
+                }
+                val label = button.getChildAt(1)
+                label.layoutParams = (label.layoutParams as ViewGroup.MarginLayoutParams).apply {
+                    marginStart = 0
+                    topMargin = px(2)
+                }
+                GlassMotion.press(button)
+            }
             val dp = resources.displayMetrics.density
             binding.readerTopControls.apply {
                 setPadding((6 * dp).toInt(), (4 * dp).toInt(), (6 * dp).toInt(), (4 * dp).toInt())
                 applyLiquidGlass(readerBackdrop, LiquidGlassPreset.READER_CAPSULE, 30f, forceDark = true, elevationDp = 5f)
+                    .onInkChange = { setReaderInk(binding.readerTopControls, it) }
             }
             listOf(binding.btnBack, binding.btnReaderMore).forEach { button ->
                 button.layoutParams = button.layoutParams.apply { width = (48 * dp).toInt(); height = width }
@@ -371,7 +425,7 @@ class ComicReaderActivity : AppCompatActivity() {
             binding.readerSettingsPanel.applyLiquidGlass(
                 backdropProvider = readerBackdrop,
                 preset = LiquidGlassPreset.READER_DRAWER,
-                cornerRadiusDp = 22f,
+                cornerRadiusDp = 28f,
                 forceDark = true,
                 elevationDp = 10f
             )
@@ -382,13 +436,9 @@ class ComicReaderActivity : AppCompatActivity() {
         binding.btnTranslate.setOnClickListener { toggleTranslation() }
         binding.translationBall.setOnClickListener { anchor ->
             val textOnly = !app.prefs.translationModel().acceptsPageImage
-            val popup = PopupMenu(this, anchor)
-            popup.menu.add(0, 0, 0, if (textOnly) "输入原文" else "翻译当前页")
-            popup.menu.add(0, 1, 1, "显示原文")
-            popup.menu.add(0, 2, 2, "翻译设置")
-            popup.menu.add(0, 3, 3, "查看 Token 用量")
-            popup.setOnMenuItemClickListener { item ->
-                when (item.itemId) {
+            val actions = listOf(if (textOnly) "输入原文" else "翻译当前页", "显示原文", "翻译设置", "查看 Token 用量")
+            showActionMenu(anchor, actions) { index ->
+                when (index) {
                     0 -> if (textOnly) showTextTranslation() else {
                         translatedPages.remove(currentSlotIndex)
                         translatingView = null
@@ -398,9 +448,7 @@ class ComicReaderActivity : AppCompatActivity() {
                     2 -> showReaderTranslationSettings()
                     3 -> showTranslationUsage(this)
                 }
-                true
             }
-            popup.show()
         }
         binding.tvTranslationState.setOnClickListener {
             if (translationEnabled && app.prefs.translationModel().acceptsPageImage) {
@@ -541,9 +589,11 @@ class ComicReaderActivity : AppCompatActivity() {
         val fav = currentComic?.isFavorite == true
         val density = resources.displayMetrics.density
         binding.ivReaderFav.setImageResource(if (fav) R.drawable.ic_favorite else R.drawable.ic_favorite_border)
-        binding.ivReaderFav.setColorFilter(if (fav) 0xFFFFD466.toInt() else Color.WHITE)
+        val ink = if (lightTransportInk) Color.WHITE else 0xFF141923.toInt()
+        val accent = if (lightTransportInk) 0xFFFFE2A2.toInt() else 0xFF633300.toInt()
+        binding.ivReaderFav.setColorFilter(if (fav) accent else ink)
         binding.tvReaderFav.text = if (fav) "已收藏" else "收藏"
-        binding.tvReaderFav.setTextColor(if (fav) 0xFFFFD466.toInt() else 0xF0FFFFFF.toInt())
+        binding.tvReaderFav.setTextColor(if (fav) accent else ink)
         binding.btnReaderFavorite.background = if (fav) {
             GradientDrawable().apply {
                 cornerRadius = 18f * density
@@ -683,7 +733,9 @@ class ComicReaderActivity : AppCompatActivity() {
     }
 
     private fun updatePageIndicatorVisibility() {
-        val shouldShow = this::readerConfig.isInitialized && readerConfig.showPageNumber
+        val showTools = toolbarVisible || binding.readerSettingsOverlay.visibility == View.VISIBLE
+        val shouldShow = this::readerConfig.isInitialized && readerConfig.showPageNumber &&
+            !(binding.readerScene.enabledGlass && showTools)
         binding.tvPageIndicator.visibility = if (shouldShow) View.VISIBLE else View.GONE
     }
 
@@ -732,7 +784,7 @@ class ComicReaderActivity : AppCompatActivity() {
                 if (err is CancellationException && err !is TimeoutCancellationException) throw err
                 binding.readerLoadingBox.visibility = View.GONE
                 val message = err.message.orEmpty().lineSequence().first()
-                MaterialAlertDialogBuilder(this@ComicReaderActivity)
+                KomaDialogBuilder(this@ComicReaderActivity)
                     .setTitle("无法打开章节")
                     .setMessage(message.ifBlank { "请检查漫画源或网络连接。" })
                     .setPositiveButton("重试") { _, _ -> openChapterSource(chapter, initialRawPage) }
@@ -991,7 +1043,7 @@ class ComicReaderActivity : AppCompatActivity() {
 
     private fun showReaderTranslationSettings() {
         val settings = arrayOf("关闭", "后续 1 页", "后续 2 页", "后续 3 页", "后续 4 页", "后续 5 页")
-        MaterialAlertDialogBuilder(this).setTitle("预翻译")
+        KomaDialogBuilder(this).setTitle("预翻译")
             .setSingleChoiceItems(settings, app.prefs.translationPrefetchPages) { dialog, index ->
                 app.prefs.translationPrefetchPages = index
                 translationPrefetch?.cancel()
@@ -1018,7 +1070,7 @@ class ComicReaderActivity : AppCompatActivity() {
             addView(source)
             addView(resultView)
         }
-        val dialog = MaterialAlertDialogBuilder(this).setTitle("文字翻译")
+        val dialog = KomaDialogBuilder(this).setTitle("文字翻译")
             .setView(android.widget.ScrollView(this).apply { addView(body) })
             .setNegativeButton("关闭", null).setPositiveButton("翻译", null).show()
         var job: Job? = null
@@ -1397,7 +1449,7 @@ class ComicReaderActivity : AppCompatActivity() {
         if (chapters.isEmpty()) return
         val names = chapters.map { it.title }.toTypedArray()
         val currentIdx = chapters.indexOfFirst { it.id == chapterId }.coerceAtLeast(0)
-        MaterialAlertDialogBuilder(this)
+        KomaDialogBuilder(this)
             .setTitle("章节目录 (${chapters.size})")
             .setSingleChoiceItems(names, currentIdx) { dialog, which ->
                 dialog.dismiss()
@@ -1419,7 +1471,7 @@ class ComicReaderActivity : AppCompatActivity() {
         val items = mutableListOf("+ 添加当前页为书签")
         bookmarks.forEach { b -> items.add("${b.chapterTitle} · 第 ${b.pageIndex + 1} 页") }
 
-        MaterialAlertDialogBuilder(this)
+        KomaDialogBuilder(this)
             .setTitle("书签")
             .setItems(items.toTypedArray()) { _, which ->
                 if (which == 0) {
@@ -1486,6 +1538,7 @@ class ComicReaderActivity : AppCompatActivity() {
         setToolbarVisible(false)
         syncReaderSettingsPanelState()
         binding.readerSettingsOverlay.visibility = View.VISIBLE
+        updatePageIndicatorVisibility()
         binding.translationBall.visibility = View.GONE
         if (!android.animation.ValueAnimator.areAnimatorsEnabled()) {
             binding.readerSettingsPanel.translationX = 0f
@@ -1516,6 +1569,7 @@ class ComicReaderActivity : AppCompatActivity() {
                 .setInterpolator(easeInCubic)
                 .withEndAction {
                     binding.readerSettingsOverlay.visibility = View.GONE
+                    updatePageIndicatorVisibility()
                     if (translationEnabled) {
                         binding.translationBall.visibility = View.VISIBLE
                         refreshReaderGlassChrome()
@@ -1524,6 +1578,7 @@ class ComicReaderActivity : AppCompatActivity() {
                 .start()
         } else {
             binding.readerSettingsOverlay.visibility = View.GONE
+            updatePageIndicatorVisibility()
             if (translationEnabled) binding.translationBall.visibility = View.VISIBLE
         }
     }

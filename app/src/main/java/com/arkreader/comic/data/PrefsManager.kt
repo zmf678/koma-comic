@@ -17,6 +17,11 @@ class PrefsManager(context: Context) {
         get() = sp.getBoolean("glass_material", glassDefault)
         set(value) = sp.edit().putBoolean("glass_material", value).apply()
 
+    // 0 = balanced, 1 = more transmission, 2 = opaque while retaining controls and motion.
+    var glassAppearance: Int
+        get() = sp.getInt("glass_appearance", 0).coerceIn(0, 2)
+        set(value) = sp.edit().putInt("glass_appearance", value.coerceIn(0, 2)).apply()
+
     var wallpaperEnabled: Boolean
         get() = sp.getBoolean("wallpaper_enabled", false)
         set(value) = sp.edit().putBoolean("wallpaper_enabled", value).apply()

@@ -24,7 +24,6 @@ import com.arkreader.comic.data.WarehouseType
 import com.arkreader.comic.databinding.ItemWarehouseBinding
 import com.arkreader.comic.databinding.PanelMainWarehouseBinding
 import com.arkreader.comic.engine.LocalScanner
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -228,7 +227,7 @@ class MainWarehousePanel(
                 setOnClickListener {
                     val names = (listOf("不自动加入作品集") + shelves.map { it.name }).toTypedArray()
                     val cur = (shelves.indexOfFirst { it.id == chosenShelfId } + 1).coerceAtLeast(0)
-                    MaterialAlertDialogBuilder(activity)
+                    KomaDialogBuilder(activity)
                         .setTitle("选择默认作品集")
                         .setSingleChoiceItems(names, cur) { d, which ->
                             chosenShelfId = if (which == 0) 0L else shelves[which - 1].id
@@ -241,7 +240,7 @@ class MainWarehousePanel(
             box.addView(btnShelf)
         }
 
-        MaterialAlertDialogBuilder(activity)
+        KomaDialogBuilder(activity)
             .setTitle("配置仓库「${wh.name}」")
             .setView(box)
             .setPositiveButton("保存") { _, _ ->
@@ -276,7 +275,7 @@ class MainWarehousePanel(
     }
 
     private fun confirmDeleteWarehouse(wh: Warehouse) {
-        MaterialAlertDialogBuilder(activity)
+        KomaDialogBuilder(activity)
             .setTitle("删除仓库")
             .setMessage("确认移除「${wh.name}」及其索引记录？本地原始漫画文件不会被删除。")
             .setPositiveButton("移除") { _, _ ->

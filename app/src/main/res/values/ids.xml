@@ -2,4 +2,5 @@
 <resources>
     <item name="tag_liquid_glass_binder" type="id" />
     <item name="tag_glass_scrollbar" type="id" />
+    <item name="tag_action_popup" type="id" />
 </resources>

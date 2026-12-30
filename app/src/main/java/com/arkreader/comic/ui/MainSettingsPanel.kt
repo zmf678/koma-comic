@@ -1,6 +1,13 @@
 package com.arkreader.comic.ui
 
 import android.content.Intent
+import android.os.Bundle
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.widget.FrameLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import androidx.core.view.doOnLayout
 import android.view.Gravity
 import android.view.View
 import android.widget.ArrayAdapter
@@ -22,7 +29,6 @@ import com.arkreader.comic.data.TranslationMode
 import com.arkreader.comic.data.TranslationModel
 import com.arkreader.comic.databinding.PanelMainSettingsBinding
 import com.google.android.material.card.MaterialCardView
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.arkreader.comic.engine.MangaTranslation
 import kotlinx.coroutines.Dispatchers
@@ -53,21 +59,64 @@ class MainSettingsPanel(
         }
     }
 
-    fun refresh() {
+    private var priorTheme: Int? = null
+    private var restoreY: Int? = null
+    private var sourceRow: View? = null
+
+    fun save(state: Bundle) {
+        state.putInt("settings.scroll", binding.settingsScroll.scrollY)
+        priorTheme?.let { state.putInt("settings.fromTheme", it) }
+    }
+
+    fun restore(state: Bundle?) {
+        restoreY = state?.getInt("settings.scroll")
+        priorTheme = state?.getInt("settings.fromTheme", -1)?.takeIf { it >= 0 }
+        val title = binding.settingsTitle
+        if (GlassMotion.enabled) {
+            binding.settingsScroll.setOnScrollChangeListener { _, _, y, _, _ ->
+                val progress = if (GlassMotion.moving) (y.toFloat() / dp(64)).coerceIn(0f, 1f) else 0f
+                title.pivotX = title.paddingLeft.toFloat()
+                title.pivotY = title.height * .5f
+                title.scaleX = 1f - .18f * progress
+                title.scaleY = title.scaleX
+                title.translationX = progress * ((title.width - title.paint.measureText(title.text.toString()) * .82f) / 2f - title.paddingLeft)
+            }
+        }
+    }
+
+    fun refresh(enter: Boolean = false) {
         val root = binding.mainSettingsContainer
+        val oldY = restoreY ?: binding.settingsScroll.scrollY
+        restoreY = null
+        sourceRow = null
         root.removeAllViews()
         val prefs = app.prefs
 
         addSectionTitle(root, "外观与显示")
         addCardGroup(root) { group ->
-            addSwitchRow(group, "液态玻璃", "导航和阅读工具栏随画面变化，书名显示在封面下方", prefs.glassMaterial) {
+            addSwitchRow(group, "液态玻璃", "让导航和阅读工具随背后的画面变化", prefs.glassMaterial) {
                 prefs.glassMaterial = it
                 activity.recreate()
             }
             addDivider(group)
+            if (prefs.glassMaterial) {
+                val choices = arrayOf("标准", "通透", "降低透明度")
+                addActionRow(group, "玻璃外观", choices[prefs.glassAppearance]) {
+                    KomaDialogBuilder(activity, sourceRow)
+                        .setTitle("玻璃外观")
+                        .setSingleChoiceItems(choices, prefs.glassAppearance) { dialog, index ->
+                            dialog.dismiss()
+                            if (prefs.glassAppearance != index) {
+                                prefs.glassAppearance = index
+                                activity.recreate()
+                            }
+                        }.show()
+                }
+                addDivider(group)
+            }
             addActionRow(group, "背景壁纸", if (prefs.wallpaperEnabled) "已启用自定义壁纸 · 点击更换或关闭" else "选择本地图片（原图清晰呈现）") {
                 if (prefs.wallpaperEnabled) {
-                    MaterialAlertDialogBuilder(activity)
+                    KomaDialogBuilder(activity, sourceRow)
                         .setTitle("背景壁纸")
                         .setItems(arrayOf("更换图片", "关闭壁纸")) { _, index ->
                             if (index == 0) wallpaperPicker.launch(arrayOf("image/*"))
@@ -81,6 +130,7 @@ class MainSettingsPanel(
             addDivider(group)
             addThemeModePillRow(group, prefs.themeMode) { which ->
                 if (prefs.themeMode != which) {
+                    priorTheme = prefs.themeMode
                     prefs.themeMode = which
                     app.applyNightMode(which)
                     activity.recreate()
@@ -89,7 +139,7 @@ class MainSettingsPanel(
             addDivider(group)
 
             addActionRow(group, "主题色彩", ThemeHelper.THEME_NAMES.getOrElse(prefs.themeColorIndex) { "赤" }) {
-                MaterialAlertDialogBuilder(activity)
+                KomaDialogBuilder(activity, sourceRow)
                     .setTitle("选择主题色彩")
                     .setSingleChoiceItems(ThemeHelper.THEME_NAMES, prefs.themeColorIndex) { d, which ->
                         prefs.themeColorIndex = which
@@ -104,7 +154,7 @@ class MainSettingsPanel(
             addActionRow(group, "列表视图大小", prefs.gridSize.label) {
                 val labels = grids.map { it.label }.toTypedArray()
                 val cur = grids.indexOf(prefs.gridSize).coerceAtLeast(0)
-                MaterialAlertDialogBuilder(activity)
+                KomaDialogBuilder(activity, sourceRow)
                     .setTitle("选择视图大小")
                     .setSingleChoiceItems(labels, cur) { d, which ->
                         prefs.gridSize = grids[which]
@@ -178,7 +228,7 @@ class MainSettingsPanel(
         addCardGroup(root) { group ->
             val mb = app.coverCache.getTotalCacheBytes() / (1024f * 1024f)
             addActionRow(group, "清除图片与压缩包缓存", String.format(Locale.getDefault(), "当前占用 %.1f MB", mb)) {
-                MaterialAlertDialogBuilder(activity)
+                KomaDialogBuilder(activity, sourceRow)
                     .setTitle("清除缓存")
                     .setMessage("确认清除封面与在线图片缓存？阅读记录和本地文件不会受到影响。")
                     .setPositiveButton("清除") { _, _ ->
@@ -201,11 +251,24 @@ class MainSettingsPanel(
             addDivider(group)
 
             addActionRow(group, "关于页光 Koma", "版本 v$versionName · Android 原生高清版") {
-                MaterialAlertDialogBuilder(activity)
+                KomaDialogBuilder(activity, sourceRow)
                     .setTitle("页光 Koma v$versionName")
                     .setMessage("开源本地 / WebDAV 与多源在线漫画阅读器。\n无广告、无过期弹窗、无第三方统计分析。")
                     .setPositiveButton("确定", null)
                     .show()
+            }
+        }
+        root.doOnLayout {
+            binding.settingsScroll.scrollTo(0, oldY)
+            if (enter && GlassMotion.moving) {
+                var order = 0
+                for (i in 0 until root.childCount) {
+                    val card = root.getChildAt(i)
+                    if (card is MaterialCardView && card.bottom > oldY &&
+                        card.top < oldY + binding.settingsScroll.height) {
+                        GlassMotion.reveal(card, 36L * order++, scale = .982f, rise = 15)
+                    }
+                }
             }
         }
     }
@@ -224,7 +287,7 @@ class MainSettingsPanel(
     }
 
     private fun checkAndRunAutoUpdate(currentVersion: String) {
-        val checking = MaterialAlertDialogBuilder(activity)
+        val checking = KomaDialogBuilder(activity, sourceRow)
             .setTitle("检查更新")
             .setMessage("正在连接 GitHub 获取最新版本…")
             .setNegativeButton("取消", null)
@@ -282,7 +345,7 @@ class MainSettingsPanel(
                 }
                 val sizeLabel = if (apkSize > 0) String.format(Locale.getDefault(), " · %.2f MB", apkSize / (1024f * 1024f)) else ""
                 val msg = "最新版本 v$ver（当前 v$currentVersion）$sizeLabel\n更新仅替换应用本体，书架、阅读记录与配置均会保留。\n\n$notes"
-                val builder = MaterialAlertDialogBuilder(activity)
+                val builder = KomaDialogBuilder(activity, sourceRow)
                     .setTitle("发现新版本 v$ver")
                     .setMessage(msg)
                     .setNeutralButton("打开发布页") { _, _ ->
@@ -322,7 +385,7 @@ class MainSettingsPanel(
         box.addView(progressBar)
 
         var downloadJob: kotlinx.coroutines.Job? = null
-        val dialog = MaterialAlertDialogBuilder(activity)
+        val dialog = KomaDialogBuilder(activity, sourceRow)
             .setTitle("正在更新 $tag")
             .setView(box)
             .setNegativeButton("取消下载") { _, _ -> downloadJob?.cancel() }
@@ -382,7 +445,7 @@ class MainSettingsPanel(
             if (dialog.isShowing) dialog.dismiss()
             result.onFailure { err ->
                 if (err !is kotlinx.coroutines.CancellationException) {
-                    MaterialAlertDialogBuilder(activity)
+                    KomaDialogBuilder(activity, sourceRow)
                         .setTitle("下载失败")
                         .setMessage(err.message ?: "网络异常")
                         .setPositiveButton("重试") { _, _ -> downloadAndInstallApk(tag, apkUrl, expectedSize) }
@@ -391,7 +454,7 @@ class MainSettingsPanel(
                 }
             }.onSuccess { apkFile ->
                 if (!activity.packageManager.canRequestPackageInstalls()) {
-                    MaterialAlertDialogBuilder(activity)
+                    KomaDialogBuilder(activity, sourceRow)
                         .setTitle("需要允许安装未知应用")
                         .setMessage("安装包已下载完成。请先授予「页光 Koma」安装应用权限，返回后再重新点击安装。")
                         .setPositiveButton("前往授权") { _, _ ->
@@ -460,7 +523,7 @@ class MainSettingsPanel(
                 }
                 val username = field(accountFields, "翻译服务用户名")
                 val password = field(accountFields, "密码", kind = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD)
-                val login = MaterialAlertDialogBuilder(activity).setTitle("登录翻译服务").setView(accountFields)
+                val login = KomaDialogBuilder(activity, sourceRow).setTitle("登录翻译服务").setView(accountFields)
                     .setNegativeButton("取消", null).setPositiveButton("登录", null).show()
                 val button = login.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
                 button.setOnClickListener loginClick@{
@@ -559,7 +622,7 @@ class MainSettingsPanel(
         fun selectedModel() = TranslationModel(modes[mode.selectedItemPosition], base.text.toString().trim(),
             model.text.toString().trim(), levels[reasoning.selectedItemPosition].key, sendImage.isChecked)
         val testStatus = TextView(activity).also(fields::addView)
-        val dialog = MaterialAlertDialogBuilder(activity)
+        val dialog = KomaDialogBuilder(activity, sourceRow)
             .setTitle("漫画翻译")
             .setView(ScrollView(activity).apply { addView(fields) })
             .setNegativeButton("取消", null)
@@ -613,7 +676,7 @@ class MainSettingsPanel(
                         })
                         pickerBox.addView(etFilter)
                         pickerBox.addView(listView)
-                        val picker = MaterialAlertDialogBuilder(activity)
+                        val picker = KomaDialogBuilder(activity, sourceRow)
                             .setTitle("选择模型 (${choices.size})")
                             .setView(pickerBox)
                             .setNegativeButton("取消", null)
@@ -695,6 +758,11 @@ class MainSettingsPanel(
             textSize = 15f
             setTextColor(ContextCompat.getColor(activity, R.color.text_primary))
         })
+        if (GlassMotion.enabled) {
+            col.addView(themeSegments(currentMode, onSelect))
+            parent.addView(col)
+            return
+        }
         val pillRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -720,6 +788,74 @@ class MainSettingsPanel(
         }
         col.addView(pillRow)
         parent.addView(col)
+    }
+
+    private fun themeSegments(current: Int, select: (Int) -> Unit): View {
+        val modes = listOf(2 to "深色模式", 1 to "浅色模式", 0 to "跟随系统")
+        val previous = priorTheme
+        priorTheme = null
+        val rail = FrameLayout(activity).apply {
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) }
+            background = GradientDrawable().apply {
+                setColor(0x18808798)
+                cornerRadius = dp(28).toFloat()
+            }
+        }
+        val indicator = View(activity).apply {
+            background = GlassMotion.plate(context, 24, false)
+            elevation = dp(2).toFloat()
+        }
+        val group = RadioGroup(activity).apply {
+            orientation = RadioGroup.HORIZONTAL
+            elevation = dp(3).toFloat()
+        }
+        rail.addView(indicator, FrameLayout.LayoutParams(1, 1, Gravity.START or Gravity.TOP))
+        rail.addView(group, FrameLayout.LayoutParams(-1, -2))
+        modes.forEach { (mode, label) ->
+            val cell = RadioButton(activity).apply {
+                id = View.generateViewId()
+                buttonDrawable = null
+                background = null
+                text = label
+                textSize = 13f
+                gravity = Gravity.CENTER
+                minHeight = dp(48)
+                setPadding(dp(4), dp(6), dp(4), dp(6))
+                setTextColor(context.getColor(R.color.text_primary))
+                if (current == mode) setTypeface(typeface, android.graphics.Typeface.BOLD)
+                GlassMotion.press(this)
+            }
+            group.addView(cell, RadioGroup.LayoutParams(0, -2, 1f))
+            if (current == mode) group.check(cell.id)
+        }
+        group.setOnCheckedChangeListener { _, id ->
+            modes.getOrNull(group.indexOfChild(group.findViewById<View>(id)))?.let { select(it.first) }
+        }
+        var first = true
+        group.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            val index = modes.indexOfFirst { it.first == current }.coerceAtLeast(0)
+            val target = group.getChildAt(index)
+            val inset = dp(4)
+            val w = (target.width - inset * 2).coerceAtLeast(1)
+            val h = (group.height - inset * 2).coerceAtLeast(1)
+            if (indicator.layoutParams.width != w || indicator.layoutParams.height != h) {
+                indicator.layoutParams = indicator.layoutParams.apply { width = w; height = h }
+            }
+            val from = modes.indexOfFirst { it.first == previous }
+            val base = if (rail.layoutDirection == View.LAYOUT_DIRECTION_RTL) rail.width - w else 0
+            val dest = (target.left + inset - base).toFloat()
+            indicator.translationY = inset.toFloat()
+            if (first && from >= 0 && from != index && GlassMotion.moving) {
+                indicator.translationX = (group.getChildAt(from).left + inset - base).toFloat()
+                indicator.animate().translationX(dest).setDuration(260).setInterpolator(GlassMotion.spring).start()
+            } else if (first || indicator.tag != dest) {
+                indicator.animate().cancel()
+                indicator.translationX = dest
+            }
+            first = false
+            indicator.tag = dest
+        }
+        return rail
     }
 
     private fun addCardGroup(parent: LinearLayout, fill: (LinearLayout) -> Unit) {
@@ -766,7 +902,8 @@ class MainSettingsPanel(
             val ta = activity.obtainStyledAttributes(intArrayOf(android.R.attr.selectableItemBackground))
             background = ta.getDrawable(0)
             ta.recycle()
-            setOnClickListener { onClick() }
+            setOnClickListener { sourceRow = it; onClick() }
+            GlassMotion.row(this)
         }
         val tvTitle = TextView(activity).apply {
             text = title
@@ -779,8 +916,26 @@ class MainSettingsPanel(
             setPadding(0, dp(3), 0, 0)
             setTextColor(ContextCompat.getColor(activity, R.color.text_secondary))
         }
-        row.addView(tvTitle)
-        row.addView(tvSub)
+        if (GlassMotion.enabled) {
+            row.orientation = LinearLayout.HORIZONTAL
+            row.gravity = Gravity.CENTER_VERTICAL
+            val copy = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(tvTitle)
+                addView(tvSub)
+            }
+            row.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(TextView(activity).apply {
+                text = "›"
+                textSize = 25f
+                setPadding(dp(12), 0, 0, 0)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                setTextColor(context.getColor(R.color.text_secondary))
+            })
+        } else {
+            row.addView(tvTitle)
+            row.addView(tvSub)
+        }
         parent.addView(row)
     }
 
@@ -817,7 +972,16 @@ class MainSettingsPanel(
             isChecked = checked
             setOnCheckedChangeListener { _, isChecked -> onToggle(isChecked) }
         }
+        if (GlassMotion.enabled) {
+            sw.thumbTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
+            sw.trackTintList = android.content.res.ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(activity.getColor(R.color.accent_blue), 0x609097A5))
+        }
+        sw.contentDescription = title
         row.setOnClickListener { sw.toggle() }
+        GlassMotion.row(row)
+        GlassMotion.press(sw, .935f)
         row.addView(textCol)
         row.addView(sw)
         parent.addView(row)

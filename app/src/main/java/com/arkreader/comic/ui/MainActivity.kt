@@ -19,7 +19,6 @@ import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -54,7 +53,6 @@ import com.arkreader.comic.engine.LocalScanner
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.chip.Chip
 import com.google.android.material.chip.ChipGroup
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -138,18 +136,18 @@ class MainActivity : AppCompatActivity() {
     private val coverJobs = WeakHashMap<ImageView, Job>()
 
     private val comicAdapter = ComicAdapter(
-        onClick = { item ->
+        onClick = { item, origin ->
             when (item) {
-                is DisplayComicItem.Local -> openComic(item.comic)
-                is DisplayComicItem.Online -> openRemoteComic(item.remote)
+                is DisplayComicItem.Local -> openComic(item.comic, origin)
+                is DisplayComicItem.Online -> openRemoteComic(item.remote, origin)
                 is DisplayComicItem.Section -> item.target?.let(::selectBrowseTarget)
                 is DisplayComicItem.PageAction -> requestNextOnlinePage()
             }
         },
-        onLongClick = { item ->
+        onLongClick = { item, origin ->
             when (item) {
-                is DisplayComicItem.Local -> showComicQuickMenu(item.comic)
-                is DisplayComicItem.Online -> showRemoteQuickMenu(item.remote)
+                is DisplayComicItem.Local -> showComicQuickMenu(item.comic, origin)
+                is DisplayComicItem.Online -> showRemoteQuickMenu(item.remote, origin)
                 else -> Unit
             }
         },
@@ -185,6 +183,7 @@ class MainActivity : AppCompatActivity() {
             onOpenWarehouse = { switchToNavMode(NAV_WAREHOUSE) }
         )
 
+        settingsPanel.restore(savedInstanceState)
         onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (currentNavMode == NAV_WAREHOUSE) switchToNavMode(NAV_SETTINGS)
@@ -207,6 +206,14 @@ class MainActivity : AppCompatActivity() {
         val isPhone = binding.bottomNav != null
         val padH = if (isPhone) 10.dp else 14.dp
         val padBottom = if (isPhone) 104.dp else 88.dp
+        if (!isPhone && binding.libraryScene.enabledGlass) {
+            val realign = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                alignTabletResume()
+            }
+            binding.btnRailSettings?.addOnLayoutChangeListener(realign)
+            binding.fabContinue.addOnLayoutChangeListener(realign)
+            binding.root.addOnLayoutChangeListener(realign)
+        }
         binding.floatingHeader.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
             val h = bottom - top
             if (h > 0 && h != (oldBottom - oldTop) || binding.rvComics.paddingTop != h + 4.dp) {
@@ -217,6 +224,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        settingsPanel.save(outState)
         outState.putInt(STATE_NAV_MODE, currentNavMode)
         outState.putString(STATE_HOME_FILTER, activeHomeFilterTag)
         outState.putSerializable(STATE_BROWSE_TARGET, browseTarget)
@@ -227,8 +235,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
         if (::binding.isInitialized && binding.libraryScene.enabledGlass) {
-            glassTouch.dispatch(ev, binding.headerTools, binding.searchPill, binding.bottomNav,
-                binding.navRail, binding.btnRailSettings, binding.browseBar)
+            glassTouch.dispatch(ev, binding.headerLens, binding.headerTools, binding.searchPill, binding.bottomNav,
+                binding.navRail, binding.btnRailSettings, binding.chipScroll, binding.btnMore)
         }
         return super.dispatchTouchEvent(ev)
     }
@@ -255,10 +263,17 @@ class MainActivity : AppCompatActivity() {
         binding.libraryScene.bindLibrary(binding.libraryWallpaper, binding.rvComics, binding.floatingHeader, binding.bottomNav)
         applyMainGlassChrome(
             binding.libraryScene, binding.searchPill, binding.browseBar,
-            binding.bottomNav, binding.headerTools
+            binding.bottomNav, binding.headerTools, binding.headerLens
         )
         if (binding.libraryScene.enabledGlass) {
-            binding.bottomNav?.applyNavigationInk()
+            binding.bottomNav?.apply {
+                if (resources.configuration.fontScale <= 1.12f) {
+                    layoutParams = layoutParams.apply { height = context.px(68) }
+                    itemPaddingTop = context.px(13)
+                    itemPaddingBottom = context.px(13)
+                }
+                applyNavigationInk()
+            }
             binding.navRail?.applyNavigationInk(currentNavMode == NAV_SETTINGS || currentNavMode == NAV_WAREHOUSE)
             binding.fabContinue.apply {
                 shapeAppearanceModel = shapeAppearanceModel.toBuilder().setAllCornerSizes(30f * resources.displayMetrics.density).build()
@@ -323,7 +338,59 @@ class MainActivity : AppCompatActivity() {
         binding.panelSettings.root.visibility = if (mode == NAV_SETTINGS) View.VISIBLE else View.GONE
         val showResume = showComics && (!binding.libraryScene.enabledGlass || app.db.getMostRecentComic() != null)
         binding.fabContinue.visibility = if (showResume) View.VISIBLE else View.GONE
+        if (binding.libraryScene.enabledGlass) alignResume(showResume)
         comicAdapter.setHideFavBadge(mode == NAV_FAVORITES)
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (!::binding.isInitialized || !binding.libraryScene.enabledGlass) return
+        if ((newConfig.screenWidthDp >= 600) != (binding.navRail != null)) {
+            // XML switches between bottom destinations and the wide rail.
+            recreate()
+        } else alignResume(binding.fabContinue.visibility == View.VISIBLE)
+    }
+
+    private fun alignResume(showResume: Boolean) {
+        val config = resources.configuration
+        binding.bottomNav?.let { dock ->
+            // Reserve a separate circle only if four labelled destinations still fit.
+            val beside = showResume && config.fontScale <= 1.12f &&
+                config.screenWidthDp >= 94 + 264 * config.fontScale
+            val margin = if (beside) 80.dp else 14.dp
+            val lp = dock.layoutParams as android.view.ViewGroup.MarginLayoutParams
+            if (lp.marginStart != 14.dp || lp.marginEnd != margin) {
+                lp.marginStart = 14.dp
+                lp.marginEnd = margin
+                dock.layoutParams = lp
+            }
+            val action = binding.fabContinue.layoutParams as android.view.ViewGroup.MarginLayoutParams
+            action.marginStart = 0
+            action.marginEnd = if (beside) 14.dp else 20.dp
+            action.bottomMargin = if (beside) 16.dp else 102.dp
+            binding.fabContinue.layoutParams = action
+        }
+        alignTabletResume()
+    }
+
+    private fun alignTabletResume() {
+        val settings = binding.btnRailSettings ?: return
+        val action = binding.fabContinue
+        if (!settings.isLaidOut || !action.isLaidOut || !action.isShown) return
+        val lp = action.layoutParams as androidx.coordinatorlayout.widget.CoordinatorLayout.LayoutParams
+        val settingsBox = android.graphics.Rect()
+        settings.getDrawingRect(settingsBox)
+        binding.root.offsetDescendantRectToMyCoords(settings, settingsBox)
+        // Measure the actual rail, including system insets, instead of assuming a device height.
+        val fits = action.top >= settingsBox.bottom + 12.dp
+        val target = Gravity.BOTTOM or if (fits) Gravity.START else Gravity.END
+        if (lp.gravity == target) return
+        lp.gravity = target
+        val railX = if (binding.root.layoutDirection == View.LAYOUT_DIRECTION_RTL)
+            binding.root.width - settingsBox.centerX() else settingsBox.centerX()
+        lp.marginStart = if (fits) (railX - action.width / 2).coerceAtLeast(0) else 22.dp
+        lp.marginEnd = 22.dp
+        action.layoutParams = lp
     }
 
     private fun switchToNavMode(mode: Int) {
@@ -357,13 +424,18 @@ class MainActivity : AppCompatActivity() {
             }
             NAV_FAVORITES -> reloadComics()
             NAV_WAREHOUSE -> warehousePanel.refresh()
-            NAV_SETTINGS -> settingsPanel.refresh()
+            NAV_SETTINGS -> settingsPanel.refresh(enter = changed)
         }
         if (changed && android.animation.ValueAnimator.areAnimatorsEnabled()) {
             val panel = when (mode) {
                 NAV_SETTINGS -> binding.panelSettings.root
                 NAV_WAREHOUSE -> binding.panelWarehouse.root
                 else -> binding.panelComics
+            }
+            if (GlassMotion.enabled) {
+                if (mode == NAV_SETTINGS) return
+                GlassMotion.reveal(panel, scale = .992f, rise = 12)
+                return
             }
             panel.animate().cancel()
             panel.alpha = 0.88f
@@ -528,7 +600,7 @@ class MainActivity : AppCompatActivity() {
         box.addView(etSearch)
         box.addView(listView)
 
-        val dialog = MaterialAlertDialogBuilder(this)
+        val dialog = KomaDialogBuilder(this)
             .setTitle("切换漫画源 (${allSources.size})")
             .setView(box)
             .setNeutralButton("源管理") { _, _ ->
@@ -836,7 +908,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         if (currentNavMode == NAV_FAVORITES) {
-            binding.tvSectionTitle.text = "★ 在线收藏"
+            binding.tvSectionTitle.text = if (binding.libraryScene.enabledGlass) "在线收藏" else "★ 在线收藏"
             binding.etSearch.hint = "搜索在线收藏"
         } else if (currentNavMode == NAV_HOME) {
             binding.tvSectionTitle.text = when (localTabMode) {
@@ -1026,7 +1098,7 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(tagScroll)
 
-        val dialog = MaterialAlertDialogBuilder(this)
+        val dialog = KomaDialogBuilder(this)
             .setTitle(if (groups.size == 1) groups.first().title else "分类浏览")
             .setView(root)
             .setNegativeButton("关闭") { _, _ -> categoryJob?.cancel() }
@@ -1120,7 +1192,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showBrowseFilters() {
         val filters = browseFilters ?: return
-        MaterialAlertDialogBuilder(this)
+        KomaDialogBuilder(this)
             .setTitle("筛选")
             .setItems(filters.fields.map { field ->
                 val value = filters.values.getOrNull(field.index)
@@ -1149,7 +1221,7 @@ class MainActivity : AppCompatActivity() {
     private fun showBrowseFilterField(filters: SourceBrowseFilters, field: SourceFilterField) {
         val selected = selectedFilterValues(field, filters.values.getOrNull(field.index)).toMutableSet()
         val labels = field.choices.map { it.title }.toTypedArray()
-        val dialog = MaterialAlertDialogBuilder(this).setTitle(field.title).setNegativeButton("取消", null)
+        val dialog = KomaDialogBuilder(this).setTitle(field.title).setNegativeButton("取消", null)
         fun apply(value: String?) {
             browseFilters = filters.copy(values = filters.values.toMutableList().apply { set(field.index, value) })
             reloadComics()
@@ -1302,7 +1374,7 @@ class MainActivity : AppCompatActivity() {
             inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
             hint = "输入作品集密码"
         }
-        MaterialAlertDialogBuilder(this)
+        KomaDialogBuilder(this)
             .setTitle("解锁作品集「${shelf.name}」")
             .setView(input)
             .setPositiveButton("确定") { _, _ ->
@@ -1355,7 +1427,7 @@ class MainActivity : AppCompatActivity() {
         val sorts = SortType.values()
         val sortLabels = sorts.map { it.label }.toTypedArray()
         val curSort = sorts.indexOf(app.prefs.sortType).coerceAtLeast(0)
-        MaterialAlertDialogBuilder(this)
+        KomaDialogBuilder(this)
             .setTitle("排序与视图")
             .setSingleChoiceItems(sortLabels, curSort) { dialog, which ->
                 app.prefs.sortType = sorts[which]
@@ -1371,7 +1443,7 @@ class MainActivity : AppCompatActivity() {
         val grids = GridSize.values()
         val labels = grids.map { it.label }.toTypedArray()
         val cur = grids.indexOf(app.prefs.gridSize).coerceAtLeast(0)
-        MaterialAlertDialogBuilder(this)
+        KomaDialogBuilder(this)
             .setTitle("列表视图大小")
             .setSingleChoiceItems(labels, cur) { dialog, which ->
                 app.prefs.gridSize = grids[which]
@@ -1382,28 +1454,24 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showMoreMenu(anchor: View) {
-        val popup = PopupMenu(this, anchor)
-        popup.menu.add("刷新当前内容").setOnMenuItemClickListener { reloadComics(); true }
+        val actions = mutableListOf<Pair<String, () -> Unit>>()
+        fun item(label: String, action: () -> Unit) { actions += label to action }
+        item("刷新当前内容") { reloadComics() }
         if (currentNavMode == NAV_HOME) {
-            popup.menu.add("最近阅读").setOnMenuItemClickListener { selectHomeFilter(TAG_LOCAL_HISTORY); true }
-            popup.menu.add("源管理").setOnMenuItemClickListener {
-                startActivity(Intent(this, SourceManageActivity::class.java)); true
-            }
-            if (currentQuery.isNotEmpty()) popup.menu.add("清除搜索").setOnMenuItemClickListener { clearBrowseQuery(); reloadComics(); true }
+            item("最近阅读") { selectHomeFilter(TAG_LOCAL_HISTORY) }
+            item("源管理") { startActivity(Intent(this, SourceManageActivity::class.java)) }
+            if (currentQuery.isNotEmpty()) item("清除搜索") { clearBrowseQuery(); reloadComics() }
             browseMenu?.website?.takeIf { it.isNotBlank() }?.let { url ->
-                val title = if (url == browseMenu?.appWebsite) "官网 / 官方 App" else "官方网站"
-                popup.menu.add(title).setOnMenuItemClickListener { openComicWebsite(url); true }
+                item(if (url == browseMenu?.appWebsite) "官网 / 官方 App" else "官方网站") { openComicWebsite(url) }
             }
             browseMenu?.appWebsite?.takeIf { it.isNotBlank() && it != browseMenu?.website }?.let { url ->
-                popup.menu.add("官方 App").setOnMenuItemClickListener { openComicWebsite(url); true }
+                item("官方 App") { openComicWebsite(url) }
             }
         }
         if (currentNavMode == NAV_BOOKSHELF) {
-            popup.menu.add("管理本地书架").setOnMenuItemClickListener {
-                startActivity(Intent(this, BookshelfManageActivity::class.java)); true
-            }
+            item("管理本地书架") { startActivity(Intent(this, BookshelfManageActivity::class.java)) }
         }
-        popup.show()
+        showActionMenu(anchor, actions.map { it.first }) { actions[it].second() }
     }
 
     private fun scanAllWarehouses() {
@@ -1434,18 +1502,25 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun openComic(comic: Comic) {
+    private fun launchDetail(origin: View, intent: Intent) {
+        if (GlassMotion.moving && origin.isAttachedToWindow && origin.width > 0) {
+            val options = android.app.ActivityOptions.makeScaleUpAnimation(origin, 0, 0, origin.width, origin.height)
+            startActivity(intent, options.toBundle())
+        } else startActivity(intent)
+    }
+
+    private fun openComic(comic: Comic, origin: View) {
         if (app.prefs.skipDetailPage) {
             openComicReader(comic)
         } else {
-            startActivity(Intent(this, ComicDetailActivity::class.java).apply {
+            launchDetail(origin, Intent(this, ComicDetailActivity::class.java).apply {
                 putExtra(ComicDetailActivity.EXTRA_COMIC_ID, comic.id)
             })
         }
     }
 
-    private fun openRemoteComic(remote: RemoteComicItem) {
-        startActivity(Intent(this, ComicDetailActivity::class.java).apply {
+    private fun openRemoteComic(remote: RemoteComicItem, origin: View) {
+        launchDetail(origin, Intent(this, ComicDetailActivity::class.java).apply {
             putExtra(ComicDetailActivity.EXTRA_SOURCE_KEY, remote.sourceKey)
             putExtra(ComicDetailActivity.EXTRA_REMOTE_ID, remote.id)
             putExtra(ComicDetailActivity.EXTRA_REMOTE_TITLE, remote.title)
@@ -1484,51 +1559,45 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
-    private fun showComicQuickMenu(comic: Comic) {
+    private fun showComicQuickMenu(comic: Comic, origin: View) {
         val favLabel = if (comic.isFavorite) "取消收藏" else "加入收藏"
         val items = if (comic.format == ComicFormat.ONLINE) arrayOf("继续阅读", "查看详情", favLabel)
             else arrayOf("继续阅读", "查看详情", favLabel, "管理本地书架")
-        MaterialAlertDialogBuilder(this)
-            .setTitle(comic.title)
-            .setItems(items) { _, idx ->
-                when (idx) {
-                    0 -> openComicReader(comic)
-                    1 -> startActivity(Intent(this, ComicDetailActivity::class.java).apply {
-                        putExtra(ComicDetailActivity.EXTRA_COMIC_ID, comic.id)
-                    })
-                    2 -> {
-                        app.db.setFavorite(comic.id, !comic.isFavorite)
-                        reloadComics()
-                    }
-                    3 -> showAssignBookshelfDialog(comic)
+        showActionMenu(origin, items.toList(), comic.title) { idx ->
+            when (idx) {
+                0 -> openComicReader(comic)
+                1 -> launchDetail(origin, Intent(this, ComicDetailActivity::class.java).apply {
+                    putExtra(ComicDetailActivity.EXTRA_COMIC_ID, comic.id)
+                })
+                2 -> {
+                    app.db.setFavorite(comic.id, !comic.isFavorite)
+                    reloadComics()
                 }
+                3 -> showAssignBookshelfDialog(comic)
             }
-            .show()
+        }
     }
 
-    private fun showRemoteQuickMenu(remote: RemoteComicItem) {
+    private fun showRemoteQuickMenu(remote: RemoteComicItem, origin: View) {
         val favorite = app.db.getOnlineComic(remote.sourceKey, remote.id)?.isFavorite == true
         val items = arrayOf("查看详情", if (favorite) "取消在线收藏" else "加入在线收藏")
-        MaterialAlertDialogBuilder(this)
-            .setTitle(remote.title)
-            .setItems(items) { _, idx ->
-                if (idx == 0) {
-                    openRemoteComic(remote)
-                    return@setItems
-                }
-                val coverKey = if (remote.cover.isBlank()) "" else app.coverCache.makeKey("url:${remote.cover}")
-                val saved = app.db.saveOnlinePreview(remote.sourceKey, remote.id, remote.title, coverKey)
-                val next = !favorite
-                app.db.setFavorite(saved.id, next)
-                app.db.saveOnlineMetadata(saved.id, remote.description, tags = remote.tags, onlyMissing = true)
-                refreshAdapterMetadataCache()
-                comicAdapter.notifyDataSetChanged()
-                Toast.makeText(this, if (next) "已加入在线收藏" else "已取消在线收藏", Toast.LENGTH_SHORT).show()
-                if (remote.cover.isNotBlank()) lifecycleScope.launch(Dispatchers.IO) {
-                    app.coverCache.getOrDownloadHttpCover(remote.cover, remote.headers)
-                }
+        showActionMenu(origin, items.toList(), remote.title) { idx ->
+            if (idx == 0) {
+                openRemoteComic(remote, origin)
+                return@showActionMenu
             }
-            .show()
+            val coverKey = if (remote.cover.isBlank()) "" else app.coverCache.makeKey("url:${remote.cover}")
+            val saved = app.db.saveOnlinePreview(remote.sourceKey, remote.id, remote.title, coverKey)
+            val next = !favorite
+            app.db.setFavorite(saved.id, next)
+            app.db.saveOnlineMetadata(saved.id, remote.description, tags = remote.tags, onlyMissing = true)
+            refreshAdapterMetadataCache()
+            comicAdapter.notifyDataSetChanged()
+            Toast.makeText(this, if (next) "已加入在线收藏" else "已取消在线收藏", Toast.LENGTH_SHORT).show()
+            if (remote.cover.isNotBlank()) lifecycleScope.launch(Dispatchers.IO) {
+                app.coverCache.getOrDownloadHttpCover(remote.cover, remote.headers)
+            }
+        }
     }
 
     private fun showAssignBookshelfDialog(comic: Comic) {
@@ -1609,8 +1678,8 @@ class MainActivity : AppCompatActivity() {
 }
 
 private class ComicAdapter(
-    private val onClick: (DisplayComicItem) -> Unit,
-    private val onLongClick: (DisplayComicItem) -> Unit,
+    private val onClick: (DisplayComicItem, View) -> Unit,
+    private val onLongClick: (DisplayComicItem, View) -> Unit,
     private val loadLocalCover: (Comic, ImageView) -> Unit,
     private val loadOnlineCover: (String, Map<String, String>, ImageView) -> Unit,
     private val cancelCover: (ImageView) -> Unit
@@ -1684,7 +1753,9 @@ private class ComicAdapter(
         val touchSize = (48 * context.resources.displayMetrics.density).toInt()
         val inset = (8 * context.resources.displayMetrics.density).toInt()
         return when (viewType) {
-            1 -> ListVH(ItemComicListBinding.inflate(inflater, parent, false))
+            1 -> ListVH(ItemComicListBinding.inflate(inflater, parent, false).also {
+                GlassMotion.press(it.root, .986f)
+            })
             2 -> {
                 val row = LinearLayout(context).apply {
                     layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -1713,6 +1784,7 @@ private class ComicAdapter(
             })
             else -> {
                 val b = ItemComicCardBinding.inflate(inflater, parent, false)
+                GlassMotion.press(b.root, .973f)
                 val density = context.resources.displayMetrics.density
                 // Pre-create reusable drawables once per ViewHolder (zero allocations during scroll)
                 b.tvFavBadge.background = GradientDrawable().apply {
@@ -1736,13 +1808,17 @@ private class ComicAdapter(
         val wrapped = items[position]
         if (holder is SectionVH && wrapped is DisplayComicItem.Section) {
             holder.title.text = wrapped.title
+            if (ArkReaderApp.instance.prefs.glassMaterial) {
+                holder.title.textSize = if (wrapped.target == null) 21f else 18f
+                holder.title.setTypeface(holder.title.typeface, android.graphics.Typeface.BOLD)
+            }
             holder.more.visibility = if (wrapped.target != null) View.VISIBLE else View.GONE
             holder.more.contentDescription = if (wrapped.title.isBlank()) "查看更多" else "查看更多：${wrapped.title}"
-            holder.more.setOnClickListener { onClick(wrapped) }
+            holder.more.setOnClickListener { onClick(wrapped, it) }
         } else if (holder is PageActionVH && wrapped is DisplayComicItem.PageAction) {
             holder.button.text = wrapped.text
             holder.button.isEnabled = wrapped.enabled
-            holder.button.setOnClickListener { onClick(wrapped) }
+            holder.button.setOnClickListener { onClick(wrapped, it) }
         } else if (holder is GridVH) {
             val b = holder.binding
             val glass = ArkReaderApp.instance.prefs.glassMaterial
@@ -1817,8 +1893,8 @@ private class ComicAdapter(
                 }
                 else -> return
             }
-            b.root.setOnClickListener { onClick(wrapped) }
-            b.root.setOnLongClickListener { onLongClick(wrapped); true }
+            b.root.setOnClickListener { onClick(wrapped, it) }
+            b.root.setOnLongClickListener { onLongClick(wrapped, it); true }
         } else if (holder is ListVH) {
             val b = holder.binding
             b.root.applyGlassCardStyle(14f)
@@ -1842,8 +1918,8 @@ private class ComicAdapter(
                 }
                 else -> return
             }
-            b.root.setOnClickListener { onClick(wrapped) }
-            b.root.setOnLongClickListener { onLongClick(wrapped); true }
+            b.root.setOnClickListener { onClick(wrapped, it) }
+            b.root.setOnLongClickListener { onLongClick(wrapped, it); true }
         }
     }
 
